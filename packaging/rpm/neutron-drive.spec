@@ -1,5 +1,5 @@
 Name:           neutron-drive
-Version:        3.0.3
+Version:        1.0.3
 Release:        1%{?dist}
 Summary:        Unofficial third-party Linux desktop client and FUSE filesystem for Proton Drive
 

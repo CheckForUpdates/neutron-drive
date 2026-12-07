@@ -2,7 +2,7 @@
 
 All notable changes to Neutron Drive are documented in this file.
 
-## [3.0.3] - Unreleased (Pre-Release Community Preparation)
+## [1.0.3] - Unreleased (Pre-Release Community Preparation)
 
 ### Added
 - **Pure-Rust Native Daemon (`crates/proton-drive-daemon`):**
@@ -17,7 +17,7 @@ All notable changes to Neutron Drive are documented in this file.
 - **Native Qt6 System Tray (`src/gui-cpp/`):**
   - Asynchronous, non-blocking `IpcClient` and `TrayCoordinator` with gated status polling, quota bar (`QuotaWidget`), desktop error/auth notifications, and `PreferencesDialog` (native/browser login, error retry/clear recovery, mount point, cache policy).
 - **Branding, SDK Compliance & Packaging:**
-  - Independent **Neutron Drive** branding, original SVG/PNG icon set (`assets/icons/`), third-party credential handling disclosures in CLI and Qt login prompts, and `external-drive-neutron_drive@3.0.3-alpha+linux` client identification (`x-pm-appversion`).
+  - Independent **Neutron Drive** branding, original SVG/PNG icon set (`assets/icons/`), third-party credential handling disclosures in CLI and Qt login prompts, and `external-drive-neutron_drive@1.0.3-alpha+linux` client identification (`x-pm-appversion`).
   - Unified `neutron-drive` launcher, `install.sh` (`--prefix`, `--update`, `DESTDIR`, `--uninstall`), systemd user unit, desktop entry, CPack `.deb`/`.rpm`/`.tar.gz` targets, Arch `PKGBUILD`, and GitHub Actions CI workflow.
 - **Offline Pinning (`metadata_db.rs`, `fuse_fs.rs`, `daemon.rs`, `main.rs`, `PreferencesDialog.cpp`):**
   - Schema v3 migration adding `pinned` tracking for files and folders, protecting pinned items (and descendants of pinned folders) from both `clear-cache` and policy-based TTL/max-size eviction.

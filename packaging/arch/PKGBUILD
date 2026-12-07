@@ -1,6 +1,6 @@
 # Maintainer: Neutron Drive Contributors
 pkgname=neutron-drive
-pkgver=3.0.3
+pkgver=1.0.3
 pkgrel=1
 pkgdesc="Unofficial third-party Linux desktop client and FUSE virtual filesystem for Proton Drive"
 arch=('x86_64' 'aarch64')

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 pub const APP_NAME: &str = "neutron-drive";
 pub const APP_DISPLAY_NAME: &str = "Neutron Drive";
-pub const APP_VERSION: &str = "3.0.3";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const BACKEND_NATIVE: &str = "native";
 
 pub fn validate_backend(backend: &str) -> Result<&str, String> {

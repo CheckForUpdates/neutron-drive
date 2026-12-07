@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-Neutron Drive is currently in pre-release (`3.0.x`). Security fixes are applied to the default branch and included in subsequent pre-release/release tags.
+Neutron Drive is currently in pre-release. Security fixes are applied to the default branch and included in subsequent pre-release/release tags.
 
 | Version | Supported |
 | --- | --- |
-| `3.0.x` (default branch / latest tag) | Yes |
-| `< 3.0.0` | No |
+| Default branch and latest release tag | Yes |
+| Older builds | No |
 
 ## Reporting a Vulnerability
 

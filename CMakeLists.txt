@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.22)
-project(NeutronDrive VERSION 3.0.3 LANGUAGES CXX)
+
+set(DAEMON_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/crates/proton-drive-daemon/Cargo.toml")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${DAEMON_MANIFEST}")
+file(STRINGS "${DAEMON_MANIFEST}" DAEMON_VERSION_LINE REGEX "^version = \"[^\"]+\"$" LIMIT_COUNT 1)
+string(REGEX REPLACE "^version = \"([^\"]+)\"$" "\\1" NEUTRON_DRIVE_VERSION "${DAEMON_VERSION_LINE}")
+string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" NEUTRON_DRIVE_BASE_VERSION "${NEUTRON_DRIVE_VERSION}")
+project(NeutronDrive VERSION "${NEUTRON_DRIVE_BASE_VERSION}" LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,7 +23,7 @@ find_program(CARGO_EXECUTABLE cargo REQUIRED)
 # Options
 option(BUILD_TESTS "Build and run test suite" ON)
 
-message(STATUS "Configuring ${PROJECT_NAME} v${PROJECT_VERSION}")
+message(STATUS "Configuring ${PROJECT_NAME} v${NEUTRON_DRIVE_VERSION}")
 message(STATUS "Qt6 version: ${Qt6_VERSION}")
 message(STATUS "Cargo executable: ${CARGO_EXECUTABLE}")
 
@@ -32,6 +38,7 @@ add_executable(neutron-drive-gui
     src/gui-cpp/OnboardingDialog.cpp
     src/gui-cpp/TrayCoordinator.cpp
 )
+target_compile_definitions(neutron-drive-gui PRIVATE NEUTRON_DRIVE_VERSION="${NEUTRON_DRIVE_VERSION}")
 
 target_link_libraries(neutron-drive-gui PRIVATE
     Qt6::Core
@@ -171,7 +178,7 @@ set(CPACK_PACKAGE_VENDOR "Neutron Drive Contributors")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Unofficial Linux desktop client and FUSE virtual filesystem for Proton Drive")
 set(CPACK_PACKAGE_DESCRIPTION
     "Unofficial third-party Rust FUSE daemon and Qt6 C++ system tray client for Proton Drive on Linux, featuring files-on-demand, transactional SQLite metadata caching, and pure-Rust OpenPGP/SRP-6a integration.")
-set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_PACKAGE_VERSION "${NEUTRON_DRIVE_VERSION}")
 set(CPACK_PACKAGE_CONTACT "CheckForUpdates <checkforupdates@proton.me>")
 set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
 set(CPACK_RESOURCE_FILE_README "${CMAKE_CURRENT_SOURCE_DIR}/README.md")

@@ -19,6 +19,7 @@ public:
     explicit PreferencesDialog(IpcClient *client, QWidget *parent = nullptr);
 
     void refreshData();
+    void showTrayUnavailableNotice();
 
     bool isAuthenticated() const { return m_authenticated; }
     bool isMounted() const { return m_isMounted; }
@@ -119,6 +120,7 @@ private:
 
     IpcClient *m_client;
     QTabWidget *m_tabs;
+    QLabel *m_trayUnavailableNotice;
     bool m_authenticated;
     bool m_isMounted;
     QString m_authMessage;
