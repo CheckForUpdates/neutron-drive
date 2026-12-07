@@ -5,6 +5,7 @@
 #include <QLocalSocket>
 #include <QSettings>
 #include <QStringList>
+#include <QSystemTrayIcon>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -21,7 +22,50 @@ private slots:
     void testSkipForNowLeavesSettingsUnsetAndReopensNextLaunch();
     void testFailedLoginTwoFactorBrowserSsoAndConfigRollback();
     void testSchemaVersionMismatchReopensOnboarding();
+    void testTraylessStartup_data();
+    void testTraylessStartup();
 };
+
+void TestOnboarding::testTraylessStartup_data() {
+    QTest::addColumn<bool>("setupCompleted");
+    QTest::newRow("first-run") << false;
+    QTest::newRow("returning-user") << true;
+}
+
+void TestOnboarding::testTraylessStartup() {
+    QFETCH(bool, setupCompleted);
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    QSettings settings(tempDir.filePath("gui.conf"), QSettings::IniFormat);
+    if (setupCompleted) {
+        OnboardingDialog::persistOnboardingCompleted(settings);
+    }
+    QVERIFY(!QSystemTrayIcon::isSystemTrayAvailable());
+
+    IpcClient client(tempDir.filePath("daemon.sock"));
+    TrayCoordinator coordinator(&client, nullptr, &settings);
+    coordinator.start(QSystemTrayIcon::isSystemTrayAvailable());
+
+    auto *preferences = coordinator.preferencesDialog();
+    QVERIFY(preferences->isVisible());
+    const auto *notice = preferences->findChild<QLabel *>("trayUnavailableNotice");
+    QVERIFY(notice && notice->isVisible());
+
+    if (!setupCompleted) {
+        auto *setup = coordinator.onboardingDialog();
+        QVERIFY(setup && setup->isVisible() && setup->isModal());
+        setup->reject();
+        QVERIFY(!OnboardingDialog::isOnboardingCompleted(settings));
+        QVERIFY(preferences->isVisible());
+        QVERIFY(notice->isVisible());
+    } else {
+        QVERIFY(coordinator.onboardingDialog() == nullptr);
+    }
+
+    QVERIFY(QApplication::quitOnLastWindowClosed());
+    QVERIFY(preferences->close());
+}
 
 void TestOnboarding::testFirstRunOnboardingStepFlowAndCompletionPersistence() {
     QTemporaryDir tempDir;

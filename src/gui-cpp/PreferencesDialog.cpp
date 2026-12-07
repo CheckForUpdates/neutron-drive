@@ -122,6 +122,14 @@ PreferencesDialog::PreferencesDialog(IpcClient *client, QWidget *parent)
 void PreferencesDialog::initUi() {
     auto *mainLayout = new QVBoxLayout(this);
 
+    m_trayUnavailableNotice = new QLabel(
+        tr("System tray unavailable. Use this window to manage Neutron Drive."), this
+    );
+    m_trayUnavailableNotice->setObjectName("trayUnavailableNotice");
+    m_trayUnavailableNotice->setWordWrap(true);
+    m_trayUnavailableNotice->hide();
+    mainLayout->addWidget(m_trayUnavailableNotice);
+
     m_tabs = new QTabWidget(this);
     mainLayout->addWidget(m_tabs);
 
@@ -131,13 +139,22 @@ void PreferencesDialog::initUi() {
 
     auto *grpAccount = new QGroupBox("Proton Account", tabAccount);
     auto *formAccount = new QFormLayout(grpAccount);
+    formAccount->setLabelAlignment(Qt::AlignLeft);
+    formAccount->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
 
     m_lblAuthStatus = new QLabel("Checking...", grpAccount);
     formAccount->addRow("Status:", m_lblAuthStatus);
 
-    m_lblSyncSummary = new QLabel("Sync: checking...", grpAccount);
+    m_lblSyncSummary = new QLabel("Checking...", grpAccount);
+    m_lblSyncSummary->setObjectName("syncActivitySummary");
+    m_lblSyncSummary->setTextFormat(Qt::PlainText);
     m_lblSyncSummary->setWordWrap(true);
-    formAccount->addRow("Sync Activity:", m_lblSyncSummary);
+    m_lblSyncSummary->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    auto summaryPolicy = m_lblSyncSummary->sizePolicy();
+    summaryPolicy.setHorizontalPolicy(QSizePolicy::Expanding);
+    summaryPolicy.setVerticalPolicy(QSizePolicy::Minimum);
+    m_lblSyncSummary->setSizePolicy(summaryPolicy);
+    formAccount->addRow(tr("Sync Activity:"), m_lblSyncSummary);
 
     m_accountQuota = new QuotaWidget(grpAccount);
     formAccount->addRow(m_accountQuota);
@@ -298,7 +315,7 @@ void PreferencesDialog::initUi() {
     f.setBold(true);
     lblTitle->setFont(f);
 
-    auto *lblVer = new QLabel("Version 3.0.3", tabAbout);
+    auto *lblVer = new QLabel(tr("Version %1").arg(QCoreApplication::applicationVersion()), tabAbout);
     auto *lblDesc = new QLabel(
         "Unofficial third-party Linux desktop client and virtual filesystem for Proton Drive.\n"
         "Built with a native Rust FUSE daemon and Qt6 user interface.\n\n"
@@ -320,6 +337,10 @@ void PreferencesDialog::initUi() {
     connect(btnClose, &QPushButton::clicked, this, &QDialog::accept);
     rowBottom->addWidget(btnClose);
     mainLayout->addLayout(rowBottom);
+}
+
+void PreferencesDialog::showTrayUnavailableNotice() {
+    m_trayUnavailableNotice->show();
 }
 
 void PreferencesDialog::refreshData() {

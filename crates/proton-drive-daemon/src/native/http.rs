@@ -13,8 +13,17 @@ pub const DEFAULT_API_BASE_URL: &str = "https://drive-api.proton.me";
 // identify themselves via `external-drive-{name}@{semver}-{channel}+{suffix}`
 // and an honest User-Agent rather than masquerading as an official first-party
 // Proton client.
-pub const DEFAULT_APP_VERSION: &str = "external-drive-neutron_drive@3.0.3-alpha+linux";
-pub const DEFAULT_USER_AGENT: &str = "NeutronDrive/3.0.3 (Linux)";
+pub const DEFAULT_APP_VERSION: &str = concat!(
+    "external-drive-neutron_drive@",
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_PATCH"),
+    "-alpha+linux"
+);
+pub const DEFAULT_USER_AGENT: &str =
+    concat!("NeutronDrive/", env!("CARGO_PKG_VERSION"), " (Linux)");
 pub const DEFAULT_LOCALE: &str = "en_US";
 pub const PROTON_ACCEPT_HEADER: &str = "application/vnd.protonmail.v1+json";
 pub const DEFAULT_MAX_RETRY_COUNT: usize = 6;

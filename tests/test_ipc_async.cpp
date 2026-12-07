@@ -7,10 +7,24 @@
 #include <QTimer>
 #include <QApplication>
 #include <QThread>
+#include <QDesktopServices>
+#include <QFormLayout>
+#include <QLocale>
+#include <QScopeGuard>
+#include <QUrl>
 
 #include "src/gui-cpp/IpcClient.hpp"
 #include "src/gui-cpp/PreferencesDialog.hpp"
 #include "src/gui-cpp/TrayCoordinator.hpp"
+
+class OpenedUrlCapture : public QObject {
+    Q_OBJECT
+public:
+    QList<QUrl> urls;
+
+public slots:
+    void capture(const QUrl &url) { urls.append(url); }
+};
 
 class TestIpcAsync : public QObject {
     Q_OBJECT
@@ -23,6 +37,7 @@ private slots:
     void testNativeLoginTwoFactorLogoutAndBrowserSso();
     void testEnsureDaemonRunningStartsProcessWhenOffline();
     void testTrayNotificationsForSyncErrorsAndAuthExpiration();
+    void testTrayMenuAndFolderActivation();
     void testPreferencesErrorRecoveryRetryAndClear();
     void testResolveConflictAsync();
 };
@@ -279,6 +294,7 @@ void TestIpcAsync::testPreferencesDialogLoadsConfigAndHandlesRollback() {
 
     IpcClient client(socketPath);
     PreferencesDialog prefs(&client);
+    prefs.show();
 
     QTRY_COMPARE_WITH_TIMEOUT(prefs.authStatusText(), QString("Authenticated"), 2000);
     QCOMPARE(prefs.isOfflineModeChecked(), true);
@@ -288,6 +304,16 @@ void TestIpcAsync::testPreferencesDialogLoadsConfigAndHandlesRollback() {
     QVERIFY(prefs.syncSummaryText().contains("Pending uploads: 2"));
     QVERIFY(prefs.syncSummaryText().contains("Errors: 1"));
     QVERIFY(prefs.syncSummaryText().contains("/a.txt: upload failed"));
+    QLabel *summary = prefs.findChild<QLabel *>("syncActivitySummary");
+    QVERIFY(summary && summary->isVisible());
+    const auto *accountForm = qobject_cast<QFormLayout *>(summary->parentWidget()->layout());
+    QVERIFY(accountForm);
+    auto *summaryLabel = accountForm->labelForField(summary);
+    QVERIFY(summaryLabel);
+    auto *statusField = accountForm->itemAt(0, QFormLayout::FieldRole)->widget();
+    QCOMPARE(summaryLabel->x(), accountForm->labelForField(statusField)->x());
+    QCOMPARE(summary->x(), statusField->x());
+    QTRY_VERIFY(summary->height() >= summary->heightForWidth(summary->width()));
 
     // Trigger updates that receive IPC error responses and verify rollback
     prefs.offlineModeCheckBox()->setChecked(false);
@@ -551,6 +577,56 @@ void TestIpcAsync::testTrayNotificationsForSyncErrorsAndAuthExpiration() {
     tray.pollStatus();
     QTRY_VERIFY_WITH_TIMEOUT(!tray.isStatusInflight(), 2000);
     QCOMPARE(tray.notificationCount(), 3);
+}
+
+void TestIpcAsync::testTrayMenuAndFolderActivation() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString mountPoint = tempDir.filePath("My Drive");
+    const QString socketPath = tempDir.filePath("tray.sock");
+    QLocalServer server;
+    QVERIFY(server.listen(socketPath));
+    connect(&server, &QLocalServer::newConnection, &server, [&]() {
+        auto *socket = server.nextPendingConnection();
+        connect(socket, &QLocalSocket::readyRead, socket, [socket, mountPoint]() {
+            socket->readAll();
+            const QJsonObject response{
+                {"status", "ok"}, {"mount_point", mountPoint},
+                {"quota", QJsonObject{{"used_bytes", 1024}, {"total_bytes", 2048}}}
+            };
+            socket->write(QJsonDocument(response).toJson(QJsonDocument::Compact) + '\n');
+            socket->disconnectFromServer();
+        });
+    });
+
+    IpcClient client(socketPath);
+    TrayCoordinator tray(&client);
+    tray.initTray();
+    QTRY_VERIFY(!tray.isStatusInflight());
+    auto *icon = tray.findChild<QSystemTrayIcon *>();
+    QVERIFY(icon && icon->contextMenu());
+    const auto actions = icon->contextMenu()->actions();
+    const QLocale locale;
+    QCOMPARE(actions.first()->text(), QString("Usage: %1 of %2").arg(
+        locale.formattedDataSize(1024), locale.formattedDataSize(2048)));
+    QVERIFY(!actions.first()->isEnabled());
+    for (const QAction *action : actions) {
+        QVERIFY(action->isSeparator() || !action->text().isEmpty());
+    }
+
+    OpenedUrlCapture opened;
+    QDesktopServices::setUrlHandler("file", &opened, "capture");
+    const auto clearHandler = qScopeGuard([] { QDesktopServices::unsetUrlHandler("file"); });
+    icon->activated(QSystemTrayIcon::Context);
+    QVERIFY(opened.urls.isEmpty());
+    icon->activated(QSystemTrayIcon::Trigger);
+    QTRY_COMPARE(opened.urls.size(), 1);
+    QCOMPARE(opened.urls.first(), QUrl::fromLocalFile(mountPoint));
+
+    icon->activated(QSystemTrayIcon::Trigger);
+    icon->activated(QSystemTrayIcon::DoubleClick);
+    QTRY_COMPARE(opened.urls.size(), 2);
+    QCOMPARE(opened.urls.last(), QUrl::fromLocalFile(mountPoint));
 }
 
 void TestIpcAsync::testPreferencesErrorRecoveryRetryAndClear() {

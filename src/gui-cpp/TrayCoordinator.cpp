@@ -10,6 +10,7 @@
 #include <QCoreApplication>
 #include <QStandardPaths>
 #include <QFile>
+#include <QLocale>
 #include <algorithm>
 
 namespace {
@@ -104,7 +105,6 @@ TrayCoordinator::TrayCoordinator(IpcClient *client, QObject *parent, QSettings *
     , m_trayIcon(new QSystemTrayIcon(this))
     , m_menu(new QMenu())
     , m_timer(new QTimer(this))
-    , m_quotaWidget(nullptr)
     , m_quotaAction(nullptr)
     , m_actOpenFolder(nullptr)
     , m_actPauseResume(nullptr)
@@ -123,6 +123,8 @@ TrayCoordinator::TrayCoordinator(IpcClient *client, QObject *parent, QSettings *
     , m_lastErrorCount(0)
     , m_notificationCount(0)
 {
+    m_openFolderTimer.setSingleShot(true);
+    connect(&m_openFolderTimer, &QTimer::timeout, this, &TrayCoordinator::onOpenFolder);
 }
 
 TrayCoordinator::~TrayCoordinator() {
@@ -137,12 +139,27 @@ TrayCoordinator::~TrayCoordinator() {
     m_menu = nullptr;
 }
 
-void TrayCoordinator::initTray() {
-    m_quotaWidget = new QuotaWidget();
-    m_quotaAction = new QWidgetAction(m_menu);
-    m_quotaAction->setDefaultWidget(m_quotaWidget);
+void TrayCoordinator::start(bool trayAvailable) {
+    QApplication::setQuitOnLastWindowClosed(!trayAvailable);
 
-    m_menu->addAction(m_quotaAction);
+    if (trayAvailable) {
+        initTray();
+        QTimer::singleShot(0, this, [this]() {
+            runOnboardingIfNeeded();
+        });
+        return;
+    }
+
+    auto *preferences = preferencesDialog();
+    preferences->showTrayUnavailableNotice();
+    preferences->show();
+    runOnboardingIfNeeded(false);
+}
+
+void TrayCoordinator::initTray() {
+    // StatusNotifier hosts render menu actions by label over D-Bus.
+    m_quotaAction = m_menu->addAction(tr("Usage: checking…"));
+    m_quotaAction->setEnabled(false);
     m_menu->addSeparator();
 
     m_actOpenFolder = m_menu->addAction("Open Neutron Drive Folder", this, &TrayCoordinator::onOpenFolder);
@@ -225,6 +242,9 @@ void TrayCoordinator::pollStatus() {
 
         if (res.value("status").toString() != "ok") {
             m_lastStatus = "offline";
+            if (m_quotaAction) {
+                m_quotaAction->setText(tr("Usage: unavailable"));
+            }
             if (m_trayIcon) {
                 m_trayIcon->setIcon(createStatusIcon("offline"));
                 m_trayIcon->setToolTip("Neutron Drive - Daemon Offline");
@@ -234,7 +254,10 @@ void TrayCoordinator::pollStatus() {
 
         QString syncStatus = res.value("sync_status").toString("idle");
         m_isPaused = res.value("is_paused").toBool(false);
-        m_mountPoint = res.value("mount_point").toString(m_mountPoint);
+        const QString mountPoint = res.value("mount_point").toString();
+        if (!mountPoint.isEmpty()) {
+            m_mountPoint = mountPoint;
+        }
 
         if (m_actPauseResume) {
             if (m_isPaused) {
@@ -314,19 +337,21 @@ void TrayCoordinator::pollStatus() {
             m_trayIcon->setToolTip(tooltip);
         }
 
-        if (res.contains("quota") && res.value("quota").isObject()) {
-            QJsonObject q = res.value("quota").toObject();
-            quint64 used = static_cast<quint64>(q.value("used_bytes").toDouble());
-            quint64 total = static_cast<quint64>(q.value("total_bytes").toDouble());
-            double pct = q.value("percent_used").toDouble();
-            if (m_quotaWidget) {
-                m_quotaWidget->updateQuota(used, total, pct);
-            }
+        if (m_quotaAction) {
+            const QJsonObject quota = res.value("quota").toObject();
+            const qint64 used = quota.value("used_bytes").toInteger();
+            const qint64 total = quota.value("total_bytes").toInteger();
+            const QLocale locale;
+            m_quotaAction->setText(quota.isEmpty() ? tr("Usage: unavailable")
+                : total > 0 ? tr("Usage: %1 of %2").arg(
+                    locale.formattedDataSize(used), locale.formattedDataSize(total))
+                : tr("Usage: %1").arg(locale.formattedDataSize(used)));
         }
     });
 }
 
 void TrayCoordinator::onOpenFolder() {
+    m_openFolderTimer.stop();
     QDesktopServices::openUrl(QUrl::fromLocalFile(m_mountPoint));
 }
 
@@ -401,7 +426,8 @@ void TrayCoordinator::onShowPreferences() {
 }
 
 void TrayCoordinator::onTrayActivated(QSystemTrayIcon::ActivationReason reason) {
-    if (reason == QSystemTrayIcon::DoubleClick) {
-        onOpenFolder();
+    if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
+        // StatusNotifier sends Trigger. Other trays may send both for one gesture.
+        m_openFolderTimer.start(QApplication::doubleClickInterval());
     }
 }

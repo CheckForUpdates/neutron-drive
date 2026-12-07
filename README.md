@@ -282,7 +282,7 @@ systemctl --user enable --now neutron-drive.service
 
 ### 5. Native Cryptography & Security Guarantees
 - Authentication, SRP-6a proofs, OpenPGP key unlocking, and block encryption/decryption are implemented directly in Rust (`neutron-drive-daemon`) with `pgp` and `ring`/`sha2`.
-- HTTP requests identify as `external-drive-neutron_drive@3.0.3-alpha+linux` (`x-pm-appversion`) with exponential backoff on `429` rate limits and transient `5xx` responses, following the [`ProtonDriveApps/sdk`](https://github.com/ProtonDriveApps/sdk) usage guidelines.
+- HTTP requests identify as `external-drive-neutron_drive@1.0.3-alpha+linux` (`x-pm-appversion`) with exponential backoff on `429` rate limits and transient `5xx` responses, following the [`ProtonDriveApps/sdk`](https://github.com/ProtonDriveApps/sdk) usage guidelines.
 - See [`docs/third-party-artifacts.md`](docs/third-party-artifacts.md) for dependency provenance, SDK compliance, and upstream cryptographic model migration tracking (late 2026 / early 2027).
 
 ### 6. Validation Disclaimer

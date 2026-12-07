@@ -1,9 +1,7 @@
 #include <QApplication>
-#include <QMessageBox>
 #include <QSystemTrayIcon>
 #include <QIcon>
 #include <QFile>
-#include <QTimer>
 
 #include "IpcClient.hpp"
 #include "OnboardingDialog.hpp"
@@ -14,21 +12,11 @@ int main(int argc, char *argv[]) {
     app.setOrganizationName(OnboardingDialog::kSettingsOrganization);
     app.setApplicationName("neutron-drive-gui");
     app.setApplicationDisplayName("Neutron Drive");
-    app.setApplicationVersion("3.0.3");
-    app.setQuitOnLastWindowClosed(false);
+    app.setApplicationVersion(NEUTRON_DRIVE_VERSION);
 
     QString iconPath = "./assets/icons/icon-64.png";
     if (QFile::exists(iconPath)) {
         app.setWindowIcon(QIcon(iconPath));
-    }
-
-    if (!QSystemTrayIcon::isSystemTrayAvailable()) {
-        QMessageBox::critical(
-            nullptr,
-            "Neutron Drive",
-            "System tray is not available on this desktop environment."
-        );
-        return 1;
     }
 
     auto *client = new IpcClient(QString(), &app);
@@ -37,10 +25,7 @@ int main(int argc, char *argv[]) {
         client->ensureDaemonRunning();
     }
     auto *tray = new TrayCoordinator(client, &app);
-    tray->initTray();
-    QTimer::singleShot(0, tray, [tray]() {
-        tray->runOnboardingIfNeeded(true);
-    });
+    tray->start(QSystemTrayIcon::isSystemTrayAvailable());
 
     return app.exec();
 }

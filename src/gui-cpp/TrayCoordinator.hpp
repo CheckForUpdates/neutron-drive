@@ -5,10 +5,8 @@
 #include <QSystemTrayIcon>
 #include <QMenu>
 #include <QTimer>
-#include <QWidgetAction>
 
 #include "IpcClient.hpp"
-#include "QuotaWidget.hpp"
 #include "PreferencesDialog.hpp"
 #include "OnboardingDialog.hpp"
 
@@ -22,6 +20,7 @@ public:
     );
     ~TrayCoordinator() override;
 
+    void start(bool trayAvailable);
     void initTray();
 
     PreferencesDialog *preferencesDialog();
@@ -60,9 +59,9 @@ private:
     QSystemTrayIcon *m_trayIcon;
     QMenu *m_menu;
     QTimer *m_timer;
+    QTimer m_openFolderTimer;
 
-    QuotaWidget *m_quotaWidget;
-    QWidgetAction *m_quotaAction;
+    QAction *m_quotaAction;
     QAction *m_actOpenFolder;
     QAction *m_actPauseResume;
     QAction *m_actRefresh;
