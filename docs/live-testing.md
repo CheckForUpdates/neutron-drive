@@ -10,32 +10,19 @@ Automated CI suites run against isolated `FakeRemoteDrive` mocks. Phase 2 valida
 
 Three `#[ignore]` tests in [`crates/proton-drive-daemon/tests/native_client.rs`](../crates/proton-drive-daemon/tests/native_client.rs) exercise real Proton API authentication, block transfers, FUSE handles, and event polling:
 
-1. `test_live_disposable_account_authenticated_read` — SRP-6a or Browser SSO login, quota retrieval, and `/my-files` listing.
+1. `test_live_disposable_account_authenticated_read` — Browser sign-in, quota retrieval, and `/my-files` listing.
 2. `test_live_disposable_account_transfer_interoperability` — Empty file and multi-block (`> 4 MiB`) upload, revision replacement, and SHA-256 verified download.
 3. `test_live_disposable_account_namespace_and_events` — `ProtonDriveFUSE` write/release + `SyncEngine` upload, namespace operations, and event cursor polling.
 
-### Option A: Browser SSO Login (Interactive)
+### Browser sign-in
 
-If `PROTON_TEST_USERNAME` is unset (or `PROTON_TEST_BROWSER_LOGIN=1` is set), the tests launch `xdg-open` for Browser SSO and wait up to 300 seconds:
-
-```bash
-PROTON_TEST_BROWSER_LOGIN=1 cargo test \
-  --manifest-path crates/proton-drive-daemon/Cargo.toml \
-  --test native_client -- --ignored --nocapture --test-threads=1
-```
-
-### Option B: Username / Password (+ Optional TOTP)
+The tests launch `xdg-open` and wait up to 300 seconds for you to authorize sign-in. Run them serially to avoid overlapping browser prompts.
 
 ```bash
-PROTON_TEST_USERNAME="disposable@proton.me" \
-PROTON_TEST_PASSWORD="your-test-password" \
-PROTON_TEST_TOTP="123456" \
 cargo test \
   --manifest-path crates/proton-drive-daemon/Cargo.toml \
   --test native_client -- --ignored --nocapture --test-threads=1
 ```
-
-*(Omit `PROTON_TEST_TOTP` if 2FA is not enabled on the disposable account. Use `--test-threads=1` so tests do not race on rate limits or concurrent browser SSO prompts.)*
 
 ---
 
@@ -44,7 +31,7 @@ cargo test \
 After building and installing (or running from `build/`), validate the full daemon + FUSE + Qt6 tray stack:
 
 - [ ] **Authentication & Vault:**
-  - `neutron-drive login` (or `neutron-drive login --browser`) succeeds and persists session in Secret Service / `SessionVault` across daemon restarts.
+  - `neutron-drive login` opens Proton in your browser. After authorization, confirm the session persists in Secret Service / `SessionVault` across daemon restarts.
   - `neutron-drive status --json` reports authenticated state and accurate storage quota.
 - [ ] **Mount & Unmount Lifecycle:**
   - `neutron-drive start` and `neutron-drive mount` cleanly mount `~/NeutronDrive`.

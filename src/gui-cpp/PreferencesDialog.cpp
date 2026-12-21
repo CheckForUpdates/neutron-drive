@@ -16,7 +16,6 @@
 #include <QFileInfo>
 #include <QInputDialog>
 #include <QJsonArray>
-#include <QDialogButtonBox>
 #include <QSpinBox>
 #include <QDesktopServices>
 #include <QUrl>
@@ -161,7 +160,7 @@ void PreferencesDialog::initUi() {
 
     auto *lblThirdParty = new QLabel(
         "This is a third-party application not officially supported by Proton. "
-        "Passwords are never stored locally.",
+        "Enter your Proton credentials in your browser.",
         grpAccount
     );
     lblThirdParty->setWordWrap(true);
@@ -169,8 +168,7 @@ void PreferencesDialog::initUi() {
     formAccount->addRow("", lblThirdParty);
 
     auto *rowAccountActions = new QHBoxLayout();
-    m_btnLogin = new QPushButton("Log In", grpAccount);
-    m_btnLogin->setFixedWidth(120);
+    m_btnLogin = new QPushButton("Log In via Browser", grpAccount);
     connect(m_btnLogin, &QPushButton::clicked, this, &PreferencesDialog::onLogin);
 
     m_btnLogout = new QPushButton("Log Out", grpAccount);
@@ -433,10 +431,10 @@ void PreferencesDialog::refreshData() {
                 m_lblAuthStatus->setText(
                     authMsg.startsWith("Authenticated") ? authMsg : QString("Authenticated")
                 );
-            } else {
-                m_lblAuthStatus->setText(QString("Not Authenticated"));
+            } else if (!isBrowserSignInInProgress()) {
+                m_lblAuthStatus->setText("Not Authenticated");
             }
-            m_btnLogin->setEnabled(!auth);
+            m_btnLogin->setEnabled(!auth && !isBrowserSignInInProgress());
             m_btnLogout->setEnabled(auth);
 
             if ((m_mountPoint.isEmpty() || m_mountPoint == "~/NeutronDrive") && res.contains("mount_point")) {
@@ -895,68 +893,6 @@ void PreferencesDialog::onResolveErrors() {
     });
 }
 
-void PreferencesDialog::openNativeLoginPrompt(QWidget *dialogParent) {
-    promptNativeLogin(QString(), QString(), false, QString(), dialogParent);
-}
-
-void PreferencesDialog::submitNativeLogin(
-    const QString &user,
-    const QString &pass,
-    const QString &totp,
-    bool interactiveDialogs,
-    QWidget *dialogParent
-) {
-    QJsonObject args;
-    args["username"] = user;
-    args["password"] = pass;
-    if (!totp.isEmpty()) {
-        args["totp"] = totp;
-    }
-
-    QPointer<PreferencesDialog> self(this);
-    QPointer<QWidget> modalParent(dialogParent ? dialogParent : this);
-    m_btnLogin->setEnabled(false);
-    m_lblAuthStatus->setText("Signing in...");
-    emit loginStatusMessageChanged("Signing in...");
-
-    m_client->sendCommandAsync("login", args, [this, self, modalParent, user, pass, interactiveDialogs](const QJsonObject &res) {
-        if (!self) {
-            return;
-        }
-        m_btnLogin->setEnabled(true);
-        const QString status = res.value("status").toString();
-        const QString msg = res.value("message").toString();
-        if (status == "ok") {
-            emit loginFinished(true, "ok", msg);
-            refreshData();
-            return;
-        }
-        if (status == "2fa_required") {
-            const QString notice = msg.isEmpty()
-                ? QString("Enter your 2FA TOTP code to finish signing in.")
-                : msg;
-            m_lblAuthStatus->setText("2FA Required");
-            emit loginStatusMessageChanged(notice);
-            emit loginFinished(false, "2fa_required", notice);
-            if (interactiveDialogs) {
-                promptNativeLogin(user, pass, true, notice, modalParent ? modalParent.data() : this);
-            }
-            return;
-        }
-        const QString errMsg = msg.isEmpty() ? QString("Authentication failed.") : msg;
-        emit loginStatusMessageChanged(errMsg);
-        emit loginFinished(false, status.isEmpty() ? QString("error") : status, errMsg);
-        if (interactiveDialogs) {
-            QMessageBox::warning(
-                modalParent ? modalParent.data() : this,
-                "Neutron Drive Login",
-                errMsg
-            );
-        }
-        refreshData();
-    });
-}
-
 void PreferencesDialog::cancelBrowserSsoLogin() {
     if (m_browserPollTimer) {
         m_browserPollTimer->stop();
@@ -969,23 +905,28 @@ void PreferencesDialog::cancelBrowserSsoLogin() {
 }
 
 void PreferencesDialog::startBrowserSsoLogin(int pollIntervalMs, bool interactiveDialogs) {
-    cancelBrowserSsoLogin();
+    if (m_authenticated || isBrowserSignInInProgress()) {
+        return;
+    }
 
     QPointer<PreferencesDialog> self(this);
+    const QPointer<QTimer> timer(new QTimer(this));
+    timer->setInterval(std::max(10, pollIntervalMs));
+    m_browserPollTimer = timer;
     m_btnLogin->setEnabled(false);
     m_lblAuthStatus->setText("Starting browser login...");
     emit loginStatusMessageChanged("Starting browser login...");
 
-    m_client->sendCommandAsync("start-browser-login", [this, self, pollIntervalMs, interactiveDialogs](const QJsonObject &res) {
-        if (!self) {
+    m_client->sendCommandAsync("start-browser-login", [this, self, timer, interactiveDialogs](const QJsonObject &res) {
+        if (!self || !timer || timer != m_browserPollTimer) {
             return;
         }
         if (res.value("status").toString() != "ok") {
-            m_btnLogin->setEnabled(true);
+            cancelBrowserSsoLogin();
             const QString msg = res.value("message").toString();
             const QString errMsg = msg.isEmpty() ? QString("Failed starting browser sign-in.") : msg;
             emit loginStatusMessageChanged(errMsg);
-            emit loginFinished(false, "error", errMsg);
+            emit loginFinished(false, errMsg);
             if (interactiveDialogs && qEnvironmentVariable("QT_QPA_PLATFORM") != QString("offscreen")) {
                 QMessageBox::warning(
                     this,
@@ -1008,12 +949,9 @@ void PreferencesDialog::startBrowserSsoLogin(int pollIntervalMs, bool interactiv
             QDesktopServices::openUrl(QUrl(loginUrl));
         }
 
-        auto *timer = new QTimer(this);
-        timer->setInterval(std::max(10, pollIntervalMs));
-        m_browserPollTimer = timer;
         auto pollInflight = std::make_shared<bool>(false);
         connect(timer, &QTimer::timeout, this, [this, self, timer, pollInflight, interactiveDialogs]() {
-            if (!self || timer != m_browserPollTimer) {
+            if (!self || !timer || timer != m_browserPollTimer) {
                 return;
             }
             if (*pollInflight) {
@@ -1022,27 +960,25 @@ void PreferencesDialog::startBrowserSsoLogin(int pollIntervalMs, bool interactiv
             *pollInflight = true;
             m_client->sendCommandAsync("poll-browser-login", [this, self, timer, pollInflight, interactiveDialogs](const QJsonObject &pollRes) {
                 *pollInflight = false;
-                if (!self || timer != m_browserPollTimer) {
+                if (!self || !timer || timer != m_browserPollTimer) {
                     return;
                 }
                 const QString st = pollRes.value("status").toString();
                 if (st == "pending") {
                     return;
                 }
-                timer->stop();
-                timer->deleteLater();
-                m_browserPollTimer = nullptr;
-                m_btnLogin->setEnabled(true);
-
                 if (st == "ok") {
-                    emit loginFinished(true, "ok", pollRes.value("message").toString());
+                    m_authenticated = true;
+                    cancelBrowserSsoLogin();
+                    emit loginFinished(true, pollRes.value("message").toString());
                     refreshData();
                     return;
                 }
+                cancelBrowserSsoLogin();
                 const QString msg = pollRes.value("message").toString();
                 const QString errMsg = msg.isEmpty() ? QString("Browser sign-in failed.") : msg;
                 emit loginStatusMessageChanged(errMsg);
-                emit loginFinished(false, st.isEmpty() ? QString("error") : st, errMsg);
+                emit loginFinished(false, errMsg);
                 if (interactiveDialogs && qEnvironmentVariable("QT_QPA_PLATFORM") != QString("offscreen")) {
                     QMessageBox::warning(
                         this,
@@ -1057,86 +993,8 @@ void PreferencesDialog::startBrowserSsoLogin(int pollIntervalMs, bool interactiv
     });
 }
 
-void PreferencesDialog::promptNativeLogin(
-    const QString &initialUser,
-    const QString &initialPass,
-    bool requireTotp,
-    const QString &notice,
-    QWidget *dialogParent
-) {
-    QWidget *effectiveParent = dialogParent ? dialogParent : this;
-    QDialog dlg(effectiveParent);
-    dlg.setWindowTitle("Sign In via Neutron Drive");
-    dlg.setMinimumWidth(380);
-
-    auto *layout = new QVBoxLayout(&dlg);
-    auto *lblDisclosure = new QLabel(
-        "This is a third-party application not officially supported by Proton.\n"
-        "Your password is used locally for authentication and is never stored.",
-        &dlg
-    );
-    lblDisclosure->setWordWrap(true);
-    lblDisclosure->setStyleSheet("color: #555; font-size: 11px;");
-    layout->addWidget(lblDisclosure);
-
-    if (!notice.isEmpty()) {
-        auto *lblNotice = new QLabel(notice, &dlg);
-        lblNotice->setWordWrap(true);
-        layout->addWidget(lblNotice);
-    }
-
-    auto *form = new QFormLayout();
-    auto *editUser = new QLineEdit(initialUser, &dlg);
-    editUser->setPlaceholderText("user@proton.me");
-    auto *editPass = new QLineEdit(initialPass, &dlg);
-    editPass->setEchoMode(QLineEdit::Password);
-    auto *editTotp = new QLineEdit(&dlg);
-    editTotp->setPlaceholderText(requireTotp ? "6-digit 2FA code (required)" : "Optional 2FA TOTP code");
-
-    form->addRow("Username:", editUser);
-    form->addRow("Password:", editPass);
-    form->addRow("2FA Code:", editTotp);
-    layout->addLayout(form);
-
-    if (requireTotp) {
-        editTotp->setFocus();
-    } else if (!initialUser.isEmpty()) {
-        editPass->setFocus();
-    }
-
-    bool useBrowserSso = false;
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
-    auto *btnBrowser = buttons->addButton("Sign In via Browser...", QDialogButtonBox::ActionRole);
-    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    connect(btnBrowser, &QPushButton::clicked, &dlg, [&dlg, &useBrowserSso]() {
-        useBrowserSso = true;
-        dlg.reject();
-    });
-    layout->addWidget(buttons);
-
-    const int execResult = dlg.exec();
-    if (useBrowserSso) {
-        startBrowserSsoLogin(1500, true);
-        return;
-    }
-    if (execResult != QDialog::Accepted) {
-        return;
-    }
-
-    const QString user = editUser->text().trimmed();
-    const QString pass = editPass->text();
-    const QString totp = editTotp->text().trimmed();
-    if (user.isEmpty() || pass.isEmpty()) {
-        QMessageBox::warning(effectiveParent, "Neutron Drive Login", "Username and password are required.");
-        return;
-    }
-
-    submitNativeLogin(user, pass, totp, true, effectiveParent);
-}
-
 void PreferencesDialog::onLogin() {
-    openNativeLoginPrompt(this);
+    startBrowserSsoLogin();
 }
 
 void PreferencesDialog::performLogout(bool skipConfirmation) {

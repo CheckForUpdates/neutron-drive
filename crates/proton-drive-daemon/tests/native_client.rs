@@ -2827,7 +2827,7 @@ fn test_native_event_cursor_recovery_restart_stale_and_conflicts() {
 }
 
 #[test]
-fn test_daemon_ipc_native_login_and_backend_config() {
+fn test_daemon_ipc_rejects_password_login_and_validates_backend_config() {
     let fixture = TestFixture::new();
     let (_server, native_client) = new_client_and_server(&fixture, true);
     let client_arc: Arc<dyn RemoteDrive> = Arc::new(native_client);
@@ -2855,20 +2855,7 @@ fn test_daemon_ipc_native_login_and_backend_config() {
     let st0 = ipc.send_command("status", json!({})).unwrap();
     assert_eq!(st0.get("backend").and_then(|v| v.as_str()), Some("native"));
 
-    // Login without TOTP -> 2fa_required
-    let r1 = ipc
-        .send_command(
-            "login",
-            json!({"username": "alice@proton.me", "password": "super-secret-password"}),
-        )
-        .unwrap();
-    assert_eq!(
-        r1.get("status").and_then(|v| v.as_str()),
-        Some("2fa_required")
-    );
-
-    // Login with TOTP -> ok
-    let r2 = ipc
+    let login = ipc
         .send_command(
             "login",
             json!({
@@ -2878,24 +2865,13 @@ fn test_daemon_ipc_native_login_and_backend_config() {
             }),
         )
         .unwrap();
-    assert_eq!(r2.get("status").and_then(|v| v.as_str()), Some("ok"));
-
-    // Wait briefly for trigger_status_refresh to update cached_status
-    let mut authed = false;
-    for _ in 0..40 {
-        let st = ipc.send_command("status", json!({})).unwrap();
-        if st.get("authenticated").and_then(|v| v.as_bool()) == Some(true)
-            && st["quota"].get("total_bytes").and_then(|v| v.as_u64()) == Some(536_870_912_000)
-        {
-            authed = true;
-            break;
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    assert!(
-        authed,
-        "Daemon status must reflect native authentication and quota"
+    assert_eq!(login["status"], "error");
+    assert_eq!(
+        login["message"],
+        "Use browser sign-in from the app or run neutron-drive login."
     );
+    let status = ipc.send_command("status", json!({})).unwrap();
+    assert_eq!(status["authenticated"], false);
 
     // Backend config validation: legacy "cli" is retired, "native" succeeds
     let bad_backend = ipc
@@ -3654,44 +3630,11 @@ fn test_native_browser_sso_session_fork_login_and_vault_persistence() {
 }
 
 #[test]
-#[ignore = "Requires live disposable Proton Drive account (browser SSO or credentials)"]
+#[ignore = "Requires live disposable Proton Drive account (browser sign-in)"]
 fn test_live_disposable_account_authenticated_read() {
     let _ = env_logger::builder().is_test(true).try_init();
     let fixture = TestFixture::new();
-    let store = Arc::new(InMemorySecretStore::new());
-    let vault = Arc::new(
-        SessionVault::new_with_backend(
-            Some(fixture.root_path().join("live_session_vault.json")),
-            store,
-            Arc::new(NoFallbackKeyProvider),
-        )
-        .unwrap(),
-    );
-    let client = NativeProtonClient::new_with_vault(fixture.db.clone(), vault, None).unwrap();
-
-    let use_browser = std::env::var("PROTON_TEST_BROWSER_LOGIN").is_ok()
-        || std::env::var("PROTON_TEST_USERNAME").is_err();
-
-    let auth_msg = if use_browser {
-        client
-            .authenticate_via_browser(Duration::from_secs(300), |url, code| {
-                println!("LIVE_LOGIN_URL: {}", url);
-                println!("LIVE_USER_CODE: {}", code);
-                println!("Open the URL above in your browser and confirm sign-in (waiting up to 300s)...");
-                let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-            })
-            .expect("Live browser SSO disposable account authentication")
-    } else {
-        let username = std::env::var("PROTON_TEST_USERNAME")
-            .expect("Set PROTON_TEST_USERNAME for live disposable account check");
-        let password = std::env::var("PROTON_TEST_PASSWORD")
-            .expect("Set PROTON_TEST_PASSWORD for live disposable account check");
-        let totp = std::env::var("PROTON_TEST_TOTP").ok();
-        client
-            .authenticate(&username, &password, totp.as_deref())
-            .expect("Live disposable account authentication")
-    };
-    println!("LIVE_AUTH: {}", auth_msg);
+    let (client, _, _) = authenticate_live_disposable_client(&fixture, "live_session_vault.json");
 
     let quota = client.get_storage_quota();
     println!(
@@ -4350,32 +4293,22 @@ fn authenticate_live_disposable_client(
         NativeProtonClient::new_with_vault(fixture.db.clone(), vault.clone(), None).unwrap(),
     );
 
-    let use_browser = std::env::var("PROTON_TEST_BROWSER_LOGIN").is_ok()
-        || std::env::var("PROTON_TEST_USERNAME").is_err();
-    let auth_msg = if use_browser {
-        client
-            .authenticate_via_browser(Duration::from_secs(300), |url, code| {
-                println!("LIVE_LOGIN_URL: {}", url);
-                println!("LIVE_USER_CODE: {}", code);
-                let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-            })
-            .expect("Live browser SSO disposable account authentication")
-    } else {
-        let username = std::env::var("PROTON_TEST_USERNAME")
-            .expect("Set PROTON_TEST_USERNAME for live disposable account check");
-        let password = std::env::var("PROTON_TEST_PASSWORD")
-            .expect("Set PROTON_TEST_PASSWORD for live disposable account check");
-        let totp = std::env::var("PROTON_TEST_TOTP").ok();
-        client
-            .authenticate(&username, &password, totp.as_deref())
-            .expect("Live disposable account authentication")
-    };
+    let auth_msg = client
+        .authenticate_via_browser(Duration::from_secs(300), |url, code| {
+            println!("LIVE_LOGIN_URL: {}", url);
+            println!("LIVE_USER_CODE: {}", code);
+            println!(
+                "Open the URL above in your browser and confirm sign-in (waiting up to 300s)..."
+            );
+            let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        })
+        .expect("Live browser SSO disposable account authentication");
     println!("LIVE_DISPOSABLE_AUTH: {}", auth_msg);
     (client, vault, store)
 }
 
 #[test]
-#[ignore = "Requires live disposable Proton Drive account (browser SSO or credentials)"]
+#[ignore = "Requires live disposable Proton Drive account (browser sign-in)"]
 fn test_live_disposable_account_transfer_interoperability() {
     let _ = env_logger::builder().is_test(true).try_init();
     let fixture = TestFixture::new();
@@ -4501,7 +4434,7 @@ fn test_live_disposable_account_transfer_interoperability() {
 }
 
 #[test]
-#[ignore = "Requires live disposable Proton Drive account (browser SSO or credentials)"]
+#[ignore = "Requires live disposable Proton Drive account (browser sign-in)"]
 fn test_live_disposable_account_namespace_and_events() {
     let _ = env_logger::builder().is_test(true).try_init();
     let fixture = TestFixture::new();

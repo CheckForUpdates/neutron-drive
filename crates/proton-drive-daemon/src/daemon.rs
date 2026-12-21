@@ -712,43 +712,11 @@ impl ProtonDriveDaemon {
                 }
             });
 
-        // login
-        let client_c = client.clone();
-        let cached_status_c = Arc::clone(&self.cached_status);
-        let inflight_c = Arc::clone(&self.status_refresh_inflight);
-        self.ipc_server.register_handler("login", move |args| {
-            let username = args.get("username").and_then(|v| v.as_str());
-            let password = args.get("password").and_then(|v| v.as_str());
-            let totp = args.get("totp").and_then(|v| v.as_str());
-
-            let res = match (username, password) {
-                (Some(u), Some(p)) => client_c.authenticate(u, p, totp),
-                _ => client_c.start_login(),
-            };
-
-            match res {
-                Ok(msg) => {
-                    Self::trigger_status_refresh(&client_c, &cached_status_c, &inflight_c);
-                    serde_json::json!({
-                        "status": "ok",
-                        "message": msg
-                    })
-                }
-                Err(err) if err.starts_with("2FA_REQUIRED") => {
-                    let detail = err
-                        .strip_prefix("2FA_REQUIRED:")
-                        .unwrap_or("Two-factor TOTP code required")
-                        .trim();
-                    serde_json::json!({
-                        "status": "2fa_required",
-                        "message": detail
-                    })
-                }
-                Err(err) => serde_json::json!({
-                    "status": "error",
-                    "message": err
-                }),
-            }
+        self.ipc_server.register_handler("login", |_| {
+            serde_json::json!({
+                "status": "error",
+                "message": "Use browser sign-in from the app or run neutron-drive login."
+            })
         });
 
         // start-browser-login

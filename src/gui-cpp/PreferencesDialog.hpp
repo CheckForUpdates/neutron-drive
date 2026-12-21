@@ -5,7 +5,6 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QCheckBox>
-#include <QLineEdit>
 #include <QSpinBox>
 #include <QTimer>
 #include <QJsonObject>
@@ -50,16 +49,9 @@ public:
 
     void resolveConflict(const QString &path, const QString &strategy, bool interactiveDialogs = true);
 
-    void openNativeLoginPrompt(QWidget *dialogParent = nullptr);
-    void submitNativeLogin(
-        const QString &user,
-        const QString &pass,
-        const QString &totp = QString(),
-        bool interactiveDialogs = true,
-        QWidget *dialogParent = nullptr
-    );
     void startBrowserSsoLogin(int pollIntervalMs = 1500, bool interactiveDialogs = true);
     void cancelBrowserSsoLogin();
+    bool isBrowserSignInInProgress() const { return m_browserPollTimer != nullptr; }
     void performLogout(bool skipConfirmation = false);
     void chooseMountPoint(QWidget *dialogParent = nullptr, bool interactiveDialogs = true);
     void applyMountPoint(const QString &dir, bool interactiveDialogs = true);
@@ -78,7 +70,7 @@ signals:
     );
     void daemonUnavailable(const QString &message);
     void loginStatusMessageChanged(const QString &message);
-    void loginFinished(bool ok, const QString &status, const QString &message);
+    void loginFinished(bool ok, const QString &message);
     void logoutFinished(bool ok);
     void configUpdateFinished(const QString &field, bool ok, const QString &message, bool remountRequired);
     void mountPointChanged(const QString &mountPoint);
@@ -102,13 +94,6 @@ private slots:
 
 private:
     void initUi();
-    void promptNativeLogin(
-        const QString &initialUser = QString(),
-        const QString &initialPass = QString(),
-        bool requireTotp = false,
-        const QString &notice = QString(),
-        QWidget *dialogParent = nullptr
-    );
     void updateBooleanPreference(
         const QString &key,
         QCheckBox *checkbox,

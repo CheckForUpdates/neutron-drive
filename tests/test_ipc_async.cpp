@@ -34,7 +34,7 @@ private slots:
     void testOnlyOneStatusRequestInflight();
     void testTimeoutDisconnectAndMalformedResponses();
     void testPreferencesDialogLoadsConfigAndHandlesRollback();
-    void testNativeLoginTwoFactorLogoutAndBrowserSso();
+    void testBrowserLoginAndLogout();
     void testEnsureDaemonRunningStartsProcessWhenOffline();
     void testTrayNotificationsForSyncErrorsAndAuthExpiration();
     void testTrayMenuAndFolderActivation();
@@ -330,10 +330,10 @@ void TestIpcAsync::testPreferencesDialogLoadsConfigAndHandlesRollback() {
     QTRY_COMPARE_WITH_TIMEOUT(prefs.cacheTtlHours(), 24, 2000);
 }
 
-void TestIpcAsync::testNativeLoginTwoFactorLogoutAndBrowserSso() {
+void TestIpcAsync::testBrowserLoginAndLogout() {
     QTemporaryDir tempDir;
     QVERIFY(tempDir.isValid());
-    QString socketPath = tempDir.filePath("native_login.sock");
+    QString socketPath = tempDir.filePath("browser_login.sock");
 
     QLocalServer server;
     QVERIFY(server.listen(socketPath));
@@ -348,7 +348,6 @@ void TestIpcAsync::testNativeLoginTwoFactorLogoutAndBrowserSso() {
                 QJsonDocument doc = QJsonDocument::fromJson(reqBytes);
                 QJsonObject obj = doc.object();
                 QString cmd = obj.value("command").toString();
-                QJsonObject args = obj.value("args").toObject();
 
                 QJsonObject resp;
                 if (cmd == "get-config") {
@@ -376,21 +375,6 @@ void TestIpcAsync::testNativeLoginTwoFactorLogoutAndBrowserSso() {
                     q["total_bytes"] = authenticated ? 1024.0 : 0.0;
                     q["percent_used"] = authenticated ? 50.0 : 0.0;
                     resp["quota"] = q;
-                } else if (cmd == "login") {
-                    QString user = args.value("username").toString();
-                    QString pass = args.value("password").toString();
-                    QString totp = args.value("totp").toString();
-                    if (user == "alice@proton.me" && pass == "secret" && totp.isEmpty()) {
-                        resp["status"] = "2fa_required";
-                        resp["message"] = "2FA code required";
-                    } else if (user == "alice@proton.me" && pass == "secret" && totp == "654321") {
-                        authenticated = true;
-                        resp["status"] = "ok";
-                        resp["message"] = "Authenticated as alice@proton.me";
-                    } else {
-                        resp["status"] = "error";
-                        resp["message"] = "Invalid credentials";
-                    }
                 } else if (cmd == "start-browser-login") {
                     resp["status"] = "ok";
                     resp["login_url"] = "https://account.proton.me/desktop/login?app=drive";
@@ -426,26 +410,18 @@ void TestIpcAsync::testNativeLoginTwoFactorLogoutAndBrowserSso() {
     QVERIFY(prefs.loginButton()->isEnabled());
     QVERIFY(!prefs.logoutButton()->isEnabled());
 
-    // 1. Credentials login triggers 2FA challenge first
-    prefs.submitNativeLogin("alice@proton.me", "secret", "", false);
-    QTRY_COMPARE_WITH_TIMEOUT(prefs.authStatusText(), QString("2FA Required"), 2000);
-
-    // 2. Submitting 2FA TOTP completes authentication and updates status + buttons
-    prefs.submitNativeLogin("alice@proton.me", "secret", "654321", false);
-    QTRY_COMPARE_WITH_TIMEOUT(prefs.authStatusText(), QString("Authenticated (alice@proton.me)"), 2000);
+    // The account's Log In button starts web sign-in and polls until authorized.
+    QCOMPARE(prefs.loginButton()->text(), QString("Log In via Browser"));
+    prefs.loginButton()->click();
+    QTRY_COMPARE_WITH_TIMEOUT(prefs.authStatusText(), QString("Authenticated (alice@proton.me)"), 5000);
+    QVERIFY(pollCount >= 2);
     QVERIFY(!prefs.loginButton()->isEnabled());
     QVERIFY(prefs.logoutButton()->isEnabled());
 
-    // 3. Logout clears session and restores login button
     prefs.performLogout(true);
     QTRY_COMPARE_WITH_TIMEOUT(prefs.authStatusText(), QString("Not Authenticated"), 2000);
     QVERIFY(prefs.loginButton()->isEnabled());
     QVERIFY(!prefs.logoutButton()->isEnabled());
-
-    // 4. Browser SSO login starts challenge, polls pending -> ok, and authenticates
-    prefs.startBrowserSsoLogin(25);
-    QTRY_COMPARE_WITH_TIMEOUT(prefs.authStatusText(), QString("Authenticated (alice@proton.me)"), 3000);
-    QVERIFY(pollCount >= 2);
 }
 
 void TestIpcAsync::testEnsureDaemonRunningStartsProcessWhenOffline() {

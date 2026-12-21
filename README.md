@@ -36,7 +36,7 @@ This project translates the macOS client architecture into native Linux desktop 
 │ FUSE Virtual Filesystem  │ Files-On-Demand (fuser Rust)│
 │ Local Metadata Engine    │ SQLite3 (rusqlite bundled)  │
 │ Sync & Daemon Engine     │ Async Tokio streaming sync  │
-│ Secret Storage / Auth    │ SRP-6a + OpenPGP + Keyring  │
+│ Secret Storage / Auth    │ Browser + OpenPGP + Keyring │
 │ Process Control          │ Unix Domain Socket IPC      │
 └──────────────────────────┴─────────────────────────────┘
 ```
@@ -205,13 +205,13 @@ Arch Linux users can build directly using [`packaging/arch/PKGBUILD`](packaging/
 The unified `neutron-drive` launcher orchestrates daemon, GUI, and CLI management.
 
 ### 1. Authenticate
-Sign in natively using Proton credentials (+ optional 2FA TOTP) or browser SSO:
+Sign in to Proton in your browser:
+
 ```bash
 neutron-drive login
-# Or launch browser-based SSO sign-in directly:
-neutron-drive login --browser
 ```
-*Session secrets are stored via Linux Secret Service / encrypted `SessionVault` storage; passwords are never stored.*
+
+Enter your Proton credentials on the Proton sign-in page. Neutron Drive stores session secrets through Linux Secret Service or encrypted `SessionVault` storage.
 
 ### 2. Launch the System Tray GUI
 Start the desktop system tray application and background daemon:
@@ -224,7 +224,7 @@ The tray icon appears in your system tray with:
 - Direct folder shortcut to open `~/NeutronDrive` in your default file manager
 - Refresh metadata resync trigger
 - Pause / Resume syncing toggles
-- Preferences dialog (native/browser SSO login, error retry/clear recovery, auto-mount on start, start-at-login, custom mount point, cache clearing)
+- Preferences dialog (browser sign-in, error retry/clear recovery, auto-mount on start, start-at-login, custom mount point, cache clearing)
 
 ### 3. Command-Line Operations
 For terminal workflows and headless servers:
@@ -281,7 +281,7 @@ systemctl --user enable --now neutron-drive.service
 - Subtree moves in the metadata database execute within atomic SQLite transactions with automatic rollback on error.
 
 ### 5. Native Cryptography & Security Guarantees
-- Authentication, SRP-6a proofs, OpenPGP key unlocking, and block encryption/decryption are implemented directly in Rust (`neutron-drive-daemon`) with `pgp` and `ring`/`sha2`.
+- The Rust daemon handles the browser sign-in session, OpenPGP key unlocking, and block encryption/decryption with `pgp` and `ring`/`sha2`.
 - HTTP requests identify as `external-drive-neutron_drive@1.0.3-alpha+linux` (`x-pm-appversion`) with exponential backoff on `429` rate limits and transient `5xx` responses, following the [`ProtonDriveApps/sdk`](https://github.com/ProtonDriveApps/sdk) usage guidelines.
 - See [`docs/third-party-artifacts.md`](docs/third-party-artifacts.md) for dependency provenance, SDK compliance, and upstream cryptographic model migration tracking (late 2026 / early 2027).
 

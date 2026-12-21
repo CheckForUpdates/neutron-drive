@@ -7,7 +7,7 @@ use std::time::Duration;
 use neutron_drive_daemon::client::RemoteNode;
 use serde_json::json;
 use support::{
-    load_config_from, save_config_to, Config, ProtonDriveDaemon, SyncStatus, TestFixture,
+    load_config_from, save_config_to, Config, IpcServer, ProtonDriveDaemon, SyncStatus, TestFixture,
 };
 
 #[test]
@@ -367,6 +367,45 @@ fn test_invalid_config_update_returns_error_response() {
 }
 
 #[test]
+fn test_cli_login_starts_browser_sign_in_without_reading_credentials() {
+    let fixture = TestFixture::new();
+    let root = fixture.root_path();
+    let runtime_dir = root.join("runtime");
+    let server = IpcServer::new(runtime_dir.join("neutron-drive.sock"));
+    server.register_handler("ping", |_| json!({"status": "ok"}));
+    server.register_handler(
+        "start-browser-login",
+        |_| json!({"status": "error", "message": "Browser sign-in reached test daemon"}),
+    );
+    server.start().unwrap();
+
+    for args in [&["login"][..], &["login", "--browser"][..]] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_neutron-drive-daemon"))
+            .args(args)
+            .env("HOME", root)
+            .env("XDG_RUNTIME_DIR", &runtime_dir)
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("XDG_DATA_HOME", root.join("data"))
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("Login failed: Browser sign-in reached test daemon"),
+            "{output:?}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&output.stdout).contains("Proton username"),
+            "{output:?}"
+        );
+    }
+
+    server.stop();
+}
+
+#[test]
 fn test_cli_stop_contract_verified_against_running_daemon() {
     let fixture = TestFixture::new();
     let runtime_dir = fixture.root_path().join("runtime");
@@ -560,14 +599,6 @@ fn test_daemon_enforces_runtime_config_and_autostart() {
     assert_eq!(
         status_after.get("offline_mode").and_then(|v| v.as_bool()),
         Some(false)
-    );
-
-    let login_resp = client
-        .send_command("login", json!({}))
-        .expect("login IPC should return valid JSON response");
-    assert_eq!(
-        login_resp.get("status").and_then(|v| v.as_str()),
-        Some("ok")
     );
 
     daemon.stop();
