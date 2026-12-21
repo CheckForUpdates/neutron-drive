@@ -1,11 +1,9 @@
-use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
-use neutron_drive_daemon::client::RemoteDrive;
 use neutron_drive_daemon::config::{
     db_path, default_mount_point, ensure_directories, socket_path, APP_DISPLAY_NAME, APP_NAME,
     APP_VERSION,
@@ -73,13 +71,10 @@ enum Commands {
     #[command(about = "Clear stale sync errors safely")]
     ClearErrors,
 
-    #[command(about = "Log in to Proton Drive via Neutron Drive (unofficial third-party client)")]
+    #[command(about = "Log in to Proton Drive in your browser")]
     Login {
-        #[arg(
-            long,
-            help = "Sign in via browser SSO session forking (native backend)"
-        )]
-        browser: bool,
+        #[arg(long = "browser", hide = true)]
+        _browser: bool,
     },
 
     #[command(about = "Log out from Neutron Drive")]
@@ -380,8 +375,8 @@ fn main() {
             }
         }
 
-        Commands::Login { browser } => {
-            if let Err(e) = run_native_cli_login(browser) {
+        Commands::Login { .. } => {
+            if let Err(e) = run_browser_login() {
                 eprintln!("Login failed: {}", e);
                 std::process::exit(1);
             }
@@ -534,46 +529,8 @@ fn main() {
     }
 }
 
-fn prompt_line(prompt: &str, hidden: bool) -> Result<String, String> {
-    print!("{}", prompt);
-    io::stdout().flush().map_err(|e| e.to_string())?;
-
-    let mut buf = String::new();
-    #[cfg(unix)]
-    let orig_termios = if hidden && unsafe { libc::isatty(libc::STDIN_FILENO) } != 0 {
-        unsafe {
-            let mut t: libc::termios = std::mem::zeroed();
-            if libc::tcgetattr(libc::STDIN_FILENO, &mut t) == 0 {
-                let saved = t;
-                t.c_lflag &= !libc::ECHO;
-                let _ = libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &t);
-                Some(saved)
-            } else {
-                None
-            }
-        }
-    } else {
-        None
-    };
-
-    let read_res = io::stdin().read_line(&mut buf);
-
-    #[cfg(unix)]
-    if let Some(saved) = orig_termios {
-        unsafe {
-            let _ = libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &saved);
-        }
-        println!();
-    }
-
-    read_res.map_err(|e| e.to_string())?;
-    Ok(buf.trim_end_matches(&['\r', '\n'][..]).to_string())
-}
-
-fn run_native_browser_login(show_notice: bool) -> Result<(), String> {
-    if show_notice {
-        println!("{}", THIRD_PARTY_AUTH_NOTICE);
-    }
+fn run_browser_login() -> Result<(), String> {
+    println!("{}", THIRD_PARTY_AUTH_NOTICE);
     let ipc = IpcClient::new(None);
     if ipc.is_daemon_running() {
         let start = ipc
@@ -647,69 +604,4 @@ fn run_native_browser_login(show_notice: bool) -> Result<(), String> {
     })?;
     println!("{}", msg);
     Ok(())
-}
-
-fn run_native_cli_login(browser: bool) -> Result<(), String> {
-    if browser || std::env::var_os("PROTON_BROWSER_LOGIN").is_some() {
-        return run_native_browser_login(true);
-    }
-
-    println!("{}", THIRD_PARTY_AUTH_NOTICE);
-    let username = prompt_line(
-        "Proton username / email (leave blank for browser SSO): ",
-        false,
-    )?;
-    if username.trim().is_empty() {
-        return run_native_browser_login(false);
-    }
-    let password = prompt_line("Password: ", true)?;
-
-    let ipc = IpcClient::new(None);
-    let submit = |totp: Option<&str>| -> Result<(String, String), String> {
-        if ipc.is_daemon_running() {
-            let mut args = serde_json::json!({
-                "username": username,
-                "password": password,
-            });
-            if let Some(code) = totp {
-                args["totp"] = serde_json::json!(code);
-            }
-            let resp = ipc.send_command("login", args).map_err(|e| e.to_string())?;
-            let status = resp
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("error")
-                .to_string();
-            let msg = resp
-                .get("message")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            Ok((status, msg))
-        } else {
-            let db = MetadataDB::new(&db_path()).map_err(|e| e.to_string())?;
-            let client = NativeProtonClient::new(db, None)?;
-            match client.authenticate(&username, &password, totp) {
-                Ok(msg) => Ok(("ok".to_string(), msg)),
-                Err(e) if e.starts_with("2FA_REQUIRED") => Ok(("2fa_required".to_string(), e)),
-                Err(e) => Ok(("error".to_string(), e)),
-            }
-        }
-    };
-
-    let (status, msg) = submit(None)?;
-    if status == "ok" {
-        println!("{}", msg);
-        return Ok(());
-    }
-    if status == "2fa_required" {
-        let code = prompt_line("2FA TOTP code: ", false)?;
-        let (st2, msg2) = submit(Some(&code))?;
-        if st2 == "ok" {
-            println!("{}", msg2);
-            return Ok(());
-        }
-        return Err(msg2);
-    }
-    Err(msg)
 }

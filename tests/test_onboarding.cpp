@@ -20,7 +20,7 @@ class TestOnboarding : public QObject {
 private slots:
     void testFirstRunOnboardingStepFlowAndCompletionPersistence();
     void testSkipForNowLeavesSettingsUnsetAndReopensNextLaunch();
-    void testFailedLoginTwoFactorBrowserSsoAndConfigRollback();
+    void testFailedBrowserLoginRetryAndConfigRollback();
     void testSchemaVersionMismatchReopensOnboarding();
     void testTraylessStartup_data();
     void testTraylessStartup();
@@ -113,16 +113,14 @@ void TestOnboarding::testFirstRunOnboardingStepFlowAndCompletionPersistence() {
                     resp["sync_status"] = "idle";
                     resp["is_mounted"] = authenticated;
                     resp["mount_point"] = mountPoint;
-                } else if (cmd == "login") {
-                    if (args.value("username").toString() == "alice@proton.me"
-                        && args.value("password").toString() == "secret") {
-                        authenticated = true;
-                        resp["status"] = "ok";
-                        resp["message"] = "Authenticated as alice@proton.me";
-                    } else {
-                        resp["status"] = "error";
-                        resp["message"] = "Invalid credentials";
-                    }
+                } else if (cmd == "start-browser-login") {
+                    resp["status"] = "ok";
+                    resp["login_url"] = "https://account.proton.me/desktop/login?app=drive";
+                    resp["user_code"] = "ABCD2345";
+                } else if (cmd == "poll-browser-login") {
+                    authenticated = true;
+                    resp["status"] = "ok";
+                    resp["message"] = "Authenticated as alice@proton.me";
                 } else if (cmd == "update-config") {
                     updateConfigCount++;
                     for (auto it = args.begin(); it != args.end(); ++it) {
@@ -174,7 +172,7 @@ void TestOnboarding::testFirstRunOnboardingStepFlowAndCompletionPersistence() {
     QCOMPARE(dlg->currentStep(), OnboardingDialog::WelcomeStep);
     QVERIFY(dlg->welcomeNoticeText().contains("third-party application not officially supported by Proton"));
     QVERIFY(dlg->welcomeNoticeText().contains("pre-release", Qt::CaseInsensitive));
-    QVERIFY(dlg->welcomeNoticeText().contains("never stored", Qt::CaseInsensitive));
+    QVERIFY(dlg->welcomeNoticeText().contains("in your browser", Qt::CaseInsensitive));
     QVERIFY(dlg->skipButton()->isVisible());
     QVERIFY(!dlg->backButton()->isVisible());
     QVERIFY(dlg->nextButton()->isVisible());
@@ -188,8 +186,10 @@ void TestOnboarding::testFirstRunOnboardingStepFlowAndCompletionPersistence() {
     QVERIFY(!dlg->isAuthenticated());
     QVERIFY(!dlg->nextButton()->isEnabled());
 
-    // Authenticate via native login pass-through
-    dlg->submitNativeLogin("alice@proton.me", "secret", QString(), false);
+    QCOMPARE(dlg->browserSsoButton()->text(), QString("Sign In via Browser"));
+    QVERIFY(dlg->browserSsoButton()->isEnabled());
+    dlg->browserSsoButton()->click();
+    QVERIFY(!dlg->browserSsoButton()->isEnabled());
     QTRY_VERIFY_WITH_TIMEOUT(dlg->isAuthenticated(), 2000);
     QTRY_VERIFY_WITH_TIMEOUT(dlg->nextButton()->isEnabled(), 2000);
     QVERIFY(dlg->accountStatusText().contains("Authenticated"));
@@ -375,7 +375,7 @@ void TestOnboarding::testSkipForNowLeavesSettingsUnsetAndReopensNextLaunch() {
     QVERIFY(OnboardingDialog::shouldShowOnboarding(reloaded2));
 }
 
-void TestOnboarding::testFailedLoginTwoFactorBrowserSsoAndConfigRollback() {
+void TestOnboarding::testFailedBrowserLoginRetryAndConfigRollback() {
     QTemporaryDir tempDir;
     QVERIFY(tempDir.isValid());
 
@@ -387,6 +387,7 @@ void TestOnboarding::testFailedLoginTwoFactorBrowserSsoAndConfigRollback() {
 
     bool authenticated = false;
     int pollCount = 0;
+    int startCount = 0;
     int updateAttempts = 0;
 
     connect(&server, &QLocalServer::newConnection, [&]() {
@@ -395,7 +396,6 @@ void TestOnboarding::testFailedLoginTwoFactorBrowserSsoAndConfigRollback() {
                 const QByteArray reqBytes = sock->readAll();
                 const QJsonObject req = QJsonDocument::fromJson(reqBytes).object();
                 const QString cmd = req.value("command").toString();
-                const QJsonObject args = req.value("args").toObject();
 
                 QJsonObject resp;
                 if (cmd == "get-config") {
@@ -413,21 +413,15 @@ void TestOnboarding::testFailedLoginTwoFactorBrowserSsoAndConfigRollback() {
                         : QString("Not authenticated");
                     resp["sync_status"] = "idle";
                     resp["mount_point"] = "/tmp/orig-mount";
-                } else if (cmd == "login") {
-                    const QString user = args.value("username").toString();
-                    const QString pass = args.value("password").toString();
-                    const QString totp = args.value("totp").toString();
-                    if (user == "alice@proton.me" && pass == "secret" && totp.isEmpty()) {
-                        resp["status"] = "2fa_required";
-                        resp["message"] = "2FA code required";
-                    } else {
-                        resp["status"] = "error";
-                        resp["message"] = "Invalid credentials";
-                    }
                 } else if (cmd == "start-browser-login") {
-                    resp["status"] = "ok";
-                    resp["login_url"] = "https://account.proton.me/desktop/login?app=drive";
-                    resp["user_code"] = "FAIL9999";
+                    if (++startCount == 1) {
+                        resp["status"] = "error";
+                        resp["message"] = "Could not start browser sign-in";
+                    } else {
+                        resp["status"] = "ok";
+                        resp["login_url"] = "https://account.proton.me/desktop/login?app=drive";
+                        resp["user_code"] = "FAIL9999";
+                    }
                 } else if (cmd == "poll-browser-login") {
                     pollCount++;
                     if (pollCount < 2) {
@@ -461,27 +455,20 @@ void TestOnboarding::testFailedLoginTwoFactorBrowserSsoAndConfigRollback() {
     QCOMPARE(dlg.currentStep(), OnboardingDialog::AccountStep);
     QTRY_COMPARE_WITH_TIMEOUT(dlg.accountStatusText(), QString("Not Authenticated"), 2000);
 
-    // 1. Failed native login keeps Next disabled and shows inline feedback
-    dlg.submitNativeLogin("alice@proton.me", "wrong", QString(), false);
-    QTRY_VERIFY_WITH_TIMEOUT(dlg.accountFeedbackText().contains("Invalid credentials"), 2000);
+    // A failed browser sign-in keeps Next disabled and allows a retry.
+    dlg.browserSsoButton()->click();
+    QTRY_COMPARE_WITH_TIMEOUT(dlg.accountFeedbackText(), QString("Could not start browser sign-in"), 2000);
     QVERIFY(!dlg.isAuthenticated());
     QVERIFY(!dlg.nextButton()->isEnabled());
+    QVERIFY(dlg.browserSsoButton()->isEnabled());
 
-    // 2. 2FA challenge updates status and keeps Next disabled
-    dlg.submitNativeLogin("alice@proton.me", "secret", QString(), false);
-    QTRY_COMPARE_WITH_TIMEOUT(dlg.accountStatusText(), QString("2FA Required"), 2000);
-    QVERIFY(dlg.accountFeedbackText().contains("2FA code required"));
-    QVERIFY(!dlg.isAuthenticated());
-    QVERIFY(!dlg.nextButton()->isEnabled());
-
-    // 3. Browser SSO pending -> ok authenticates and clears feedback
     dlg.startBrowserSsoLogin(25);
     QTRY_VERIFY_WITH_TIMEOUT(dlg.isAuthenticated(), 3000);
     QVERIFY(pollCount >= 2);
     QVERIFY(dlg.nextButton()->isEnabled());
     QVERIFY(dlg.accountFeedbackText().isEmpty());
 
-    // 4. Advance to Mount step and verify IPC error rollback without signal loops
+    // Advance to Mount step and verify IPC error rollback without signal loops
     dlg.nextButton()->click();
     QCOMPARE(dlg.currentStep(), OnboardingDialog::MountStep);
     QCOMPARE(dlg.mountPoint(), QString("/tmp/orig-mount"));

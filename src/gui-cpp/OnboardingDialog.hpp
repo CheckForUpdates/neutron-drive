@@ -68,19 +68,12 @@ public:
     QPushButton *backButton() const { return m_btnBack; }
     QPushButton *nextButton() const { return m_btnNext; }
     QPushButton *finishButton() const { return m_btnFinish; }
-    QPushButton *nativeLoginButton() const { return m_btnNativeLogin; }
     QPushButton *browserSsoButton() const { return m_btnBrowserSso; }
     QPushButton *changeMountButton() const { return m_btnChangeMount; }
     QCheckBox *autoMountCheckBox() const { return m_chkAutoMount; }
     QCheckBox *startAtLoginCheckBox() const { return m_chkStartAtLogin; }
     PreferencesDialog *preferencesDialog() const { return m_preferences.data(); }
 
-    void submitNativeLogin(
-        const QString &user,
-        const QString &pass,
-        const QString &totp = QString(),
-        bool interactiveDialogs = false
-    );
     void startBrowserSsoLogin(int pollIntervalMs = 1500);
     void applyMountPoint(const QString &dir, bool interactiveDialogs = false);
 
@@ -96,7 +89,7 @@ private slots:
     void onBackClicked();
     void onNextClicked();
     void onLoginStatusMessageChanged(const QString &message);
-    void onLoginFinished(bool ok, const QString &status, const QString &message);
+    void onLoginFinished(bool ok, const QString &message);
     void onLogoutFinished(bool ok);
     void onStatusUpdated(
         bool authenticated,
@@ -135,7 +128,6 @@ private:
     QLabel *m_lblWelcomeNotice;
     QLabel *m_lblAccountStatus;
     QLabel *m_lblAccountFeedback;
-    QPushButton *m_btnNativeLogin;
     QPushButton *m_btnBrowserSso;
 
     QLabel *m_lblMountPoint;

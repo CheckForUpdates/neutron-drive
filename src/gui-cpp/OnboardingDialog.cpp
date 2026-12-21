@@ -44,7 +44,6 @@ OnboardingDialog::OnboardingDialog(
     , m_lblWelcomeNotice(nullptr)
     , m_lblAccountStatus(nullptr)
     , m_lblAccountFeedback(nullptr)
-    , m_btnNativeLogin(nullptr)
     , m_btnBrowserSso(nullptr)
     , m_lblMountPoint(nullptr)
     , m_btnChangeMount(nullptr)
@@ -78,7 +77,6 @@ OnboardingDialog::OnboardingDialog(
     , m_lblWelcomeNotice(nullptr)
     , m_lblAccountStatus(nullptr)
     , m_lblAccountFeedback(nullptr)
-    , m_btnNativeLogin(nullptr)
     , m_btnBrowserSso(nullptr)
     , m_lblMountPoint(nullptr)
     , m_btnChangeMount(nullptr)
@@ -154,10 +152,9 @@ void OnboardingDialog::initUi() {
         "Pre-release data-safety notice:\n"
         "Neutron Drive is unofficial pre-release software for Proton Drive on Linux. "
         "Please test first with a disposable Proton account or non-critical files and "
-        "maintain independent backups of important data. Passwords are used locally for "
-        "authentication and are never stored.\n\n"
+        "maintain independent backups of important data.\n\n"
         "This guided setup will walk you through:\n"
-        "1. Signing in to your Proton account (password/2FA or browser SSO).\n"
+        "1. Signing in to your Proton account in your browser.\n"
         "2. Choosing your virtual drive mount folder and startup behavior.\n"
         "3. Reviewing your mount location and error-recovery options.",
         pageWelcome
@@ -172,7 +169,7 @@ void OnboardingDialog::initUi() {
     auto *layoutAccount = new QVBoxLayout(pageAccount);
     auto *lblAuthDisclosure = new QLabel(
         "This is a third-party application not officially supported by Proton. "
-        "Passwords are never stored locally.",
+        "Enter your Proton credentials in your browser.",
         pageAccount
     );
     lblAuthDisclosure->setWordWrap(true);
@@ -192,21 +189,11 @@ void OnboardingDialog::initUi() {
     layoutAccountBox->addWidget(m_lblAccountFeedback);
 
     auto *rowLoginButtons = new QHBoxLayout();
-    m_btnNativeLogin = new QPushButton("Sign In with Password...", grpAccount);
-    connect(m_btnNativeLogin, &QPushButton::clicked, this, [this]() {
-        if (m_preferences) {
-            m_preferences->openNativeLoginPrompt(this);
-        }
-    });
-
-    m_btnBrowserSso = new QPushButton("Sign In via Browser SSO...", grpAccount);
+    m_btnBrowserSso = new QPushButton("Sign In via Browser", grpAccount);
     connect(m_btnBrowserSso, &QPushButton::clicked, this, [this]() {
-        if (m_preferences) {
-            m_preferences->startBrowserSsoLogin(1500, false);
-        }
+        startBrowserSsoLogin(1500);
     });
 
-    rowLoginButtons->addWidget(m_btnNativeLogin);
     rowLoginButtons->addWidget(m_btnBrowserSso);
     rowLoginButtons->addStretch();
     layoutAccountBox->addLayout(rowLoginButtons);
@@ -414,17 +401,6 @@ QSettings *OnboardingDialog::activeSettings() const {
     return m_settings ? m_settings : m_ownedSettings.get();
 }
 
-void OnboardingDialog::submitNativeLogin(
-    const QString &user,
-    const QString &pass,
-    const QString &totp,
-    bool interactiveDialogs
-) {
-    if (m_preferences) {
-        m_preferences->submitNativeLogin(user, pass, totp, interactiveDialogs, this);
-    }
-}
-
 void OnboardingDialog::startBrowserSsoLogin(int pollIntervalMs) {
     if (m_preferences) {
         m_preferences->startBrowserSsoLogin(pollIntervalMs, false);
@@ -502,14 +478,14 @@ void OnboardingDialog::onLoginStatusMessageChanged(const QString &message) {
         m_lblAccountStatus->setText(message);
     }
     if (m_lblAccountFeedback
-        && (message == "Signing in..."
-            || message == "Starting browser login..."
+        && (message == "Starting browser login..."
             || message.startsWith("Waiting for browser login"))) {
         m_lblAccountFeedback->clear();
     }
+    updateNavigationState();
 }
 
-void OnboardingDialog::onLoginFinished(bool ok, const QString &status, const QString &message) {
+void OnboardingDialog::onLoginFinished(bool ok, const QString &message) {
     if (ok) {
         m_authenticated = true;
         m_justLoggedIn = true;
@@ -522,9 +498,6 @@ void OnboardingDialog::onLoginFinished(bool ok, const QString &status, const QSt
     } else {
         m_authenticated = false;
         m_justLoggedIn = false;
-        if (status == "2fa_required" && m_lblAccountStatus) {
-            m_lblAccountStatus->setText("2FA Required");
-        }
         if (m_lblAccountFeedback) {
             m_lblAccountFeedback->setText(message);
         }
@@ -565,7 +538,7 @@ void OnboardingDialog::onStatusUpdated(
         if (m_lblAccountFeedback) {
             m_lblAccountFeedback->clear();
         }
-    } else if (!m_justLoggedIn) {
+    } else if (!m_justLoggedIn && !m_preferences->isBrowserSignInInProgress()) {
         m_authenticated = false;
         if (m_lblAccountStatus) {
             m_lblAccountStatus->setText(authMessage);
@@ -676,6 +649,8 @@ void OnboardingDialog::updateNavigationState() {
         }
     }
 
+    m_btnBrowserSso->setEnabled(!m_authenticated && m_preferences
+                                && !m_preferences->isBrowserSignInInProgress());
     m_btnSkip->setVisible(step != ReadyStep);
     m_btnBack->setVisible(step != WelcomeStep);
     m_btnBack->setEnabled(step != WelcomeStep);
