@@ -106,11 +106,13 @@ TrayCoordinator::TrayCoordinator(IpcClient *client, QObject *parent, QSettings *
     , m_menu(new QMenu())
     , m_timer(new QTimer(this))
     , m_quotaAction(nullptr)
+    , m_actOpenApp(nullptr)
     , m_actOpenFolder(nullptr)
     , m_actPauseResume(nullptr)
     , m_actRefresh(nullptr)
     , m_actPreferences(nullptr)
     , m_actQuit(nullptr)
+    , m_mainWindow(nullptr)
     , m_prefDialog(nullptr)
     , m_onboardingDialog(nullptr)
     , m_settings(settings)
@@ -133,8 +135,15 @@ TrayCoordinator::~TrayCoordinator() {
     }
     delete m_onboardingDialog;
     m_onboardingDialog = nullptr;
-    delete m_prefDialog;
-    m_prefDialog = nullptr;
+    if (m_mainWindow) {
+        // m_prefDialog is owned by m_mainWindow once embedded
+        delete m_mainWindow;
+        m_mainWindow = nullptr;
+        m_prefDialog = nullptr;
+    } else {
+        delete m_prefDialog;
+        m_prefDialog = nullptr;
+    }
     delete m_menu;
     m_menu = nullptr;
 }
@@ -150,9 +159,10 @@ void TrayCoordinator::start(bool trayAvailable) {
         return;
     }
 
-    auto *preferences = preferencesDialog();
-    preferences->showTrayUnavailableNotice();
-    preferences->show();
+    auto *window = mainWindow();
+    window->showTrayUnavailableNotice();
+    window->showPage(MainWindow::SettingsPage);
+    window->show();
     runOnboardingIfNeeded(false);
 }
 
@@ -162,6 +172,7 @@ void TrayCoordinator::initTray() {
     m_quotaAction->setEnabled(false);
     m_menu->addSeparator();
 
+    m_actOpenApp = m_menu->addAction("Open Neutron Drive", this, &TrayCoordinator::onShowActivity);
     m_actOpenFolder = m_menu->addAction("Open Neutron Drive Folder", this, &TrayCoordinator::onOpenFolder);
     m_actPauseResume = m_menu->addAction("Pause Syncing", this, &TrayCoordinator::onTogglePause);
     m_actRefresh = m_menu->addAction("Refresh", this, &TrayCoordinator::onRefresh);
@@ -337,15 +348,32 @@ void TrayCoordinator::pollStatus() {
             m_trayIcon->setToolTip(tooltip);
         }
 
+        const QJsonObject quota = res.value("quota").toObject();
+        const quint64 usedBytes = static_cast<quint64>(qMax<qint64>(0, quota.value("used_bytes").toInteger()));
+        const quint64 totalBytes = static_cast<quint64>(qMax<qint64>(0, quota.value("total_bytes").toInteger()));
+        const double percentUsed = quota.value("percent_used").toDouble(0.0);
+
         if (m_quotaAction) {
-            const QJsonObject quota = res.value("quota").toObject();
-            const qint64 used = quota.value("used_bytes").toInteger();
-            const qint64 total = quota.value("total_bytes").toInteger();
             const QLocale locale;
             m_quotaAction->setText(quota.isEmpty() ? tr("Usage: unavailable")
-                : total > 0 ? tr("Usage: %1 of %2").arg(
-                    locale.formattedDataSize(used), locale.formattedDataSize(total))
-                : tr("Usage: %1").arg(locale.formattedDataSize(used)));
+                : totalBytes > 0 ? tr("Usage: %1 of %2").arg(
+                    locale.formattedDataSize(static_cast<qint64>(usedBytes)),
+                    locale.formattedDataSize(static_cast<qint64>(totalBytes)))
+                : tr("Usage: %1").arg(locale.formattedDataSize(static_cast<qint64>(usedBytes))));
+        }
+
+        if (m_mainWindow) {
+            m_mainWindow->updateStatusSummary(
+                authenticated,
+                authMessage,
+                syncStatus,
+                m_isPaused,
+                offlineMode,
+                m_mountPoint,
+                usedBytes,
+                totalBytes,
+                percentUsed
+            );
         }
     });
 }
@@ -374,6 +402,16 @@ void TrayCoordinator::onRefresh() {
         }
         pollStatus();
     });
+}
+
+MainWindow *TrayCoordinator::mainWindow() {
+    if (!m_mainWindow) {
+        PreferencesDialog *prefs = preferencesDialog();
+        m_mainWindow = new MainWindow(m_client, prefs);
+        connect(m_mainWindow, &MainWindow::openFolderRequested, this, &TrayCoordinator::onOpenFolder);
+        connect(m_mainWindow, &MainWindow::pauseToggleRequested, this, &TrayCoordinator::onTogglePause);
+    }
+    return m_mainWindow;
 }
 
 PreferencesDialog *TrayCoordinator::preferencesDialog() {
@@ -417,12 +455,20 @@ bool TrayCoordinator::runOnboardingIfNeeded(bool blocking) {
     return true;
 }
 
+void TrayCoordinator::onShowActivity() {
+    MainWindow *window = mainWindow();
+    window->showPage(MainWindow::ActivityPage);
+    window->show();
+    window->raise();
+    window->activateWindow();
+}
+
 void TrayCoordinator::onShowPreferences() {
-    PreferencesDialog *prefs = preferencesDialog();
-    prefs->refreshData();
-    prefs->show();
-    prefs->raise();
-    prefs->activateWindow();
+    MainWindow *window = mainWindow();
+    window->showPage(MainWindow::SettingsPage);
+    window->show();
+    window->raise();
+    window->activateWindow();
 }
 
 void TrayCoordinator::onTrayActivated(QSystemTrayIcon::ActivationReason reason) {

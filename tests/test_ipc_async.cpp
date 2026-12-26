@@ -14,6 +14,7 @@
 #include <QUrl>
 
 #include "src/gui-cpp/IpcClient.hpp"
+#include "src/gui-cpp/MainWindow.hpp"
 #include "src/gui-cpp/PreferencesDialog.hpp"
 #include "src/gui-cpp/TrayCoordinator.hpp"
 
@@ -40,6 +41,7 @@ private slots:
     void testTrayMenuAndFolderActivation();
     void testPreferencesErrorRecoveryRetryAndClear();
     void testResolveConflictAsync();
+    void testActivityModelAndMainWindow();
 };
 
 void TestIpcAsync::testDelayedDaemonDoesNotBlockEventLoop() {
@@ -763,6 +765,75 @@ void TestIpcAsync::testResolveConflictAsync() {
     QCOMPARE(lastResolvedStrategy, QString("keep-both"));
     QVERIFY(signalMsg.contains("conflict"));
     QTRY_VERIFY_WITH_TIMEOUT(!prefs.resolveErrorsButton()->isEnabled(), 2000);
+}
+
+void TestIpcAsync::testActivityModelAndMainWindow() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QString socketPath = tempDir.filePath("activity.sock");
+
+    QLocalServer server;
+    QVERIFY(server.listen(socketPath));
+
+    connect(&server, &QLocalServer::newConnection, [&server]() {
+        QLocalSocket *sock = server.nextPendingConnection();
+        if (!sock) return;
+
+        connect(sock, &QLocalSocket::readyRead, [sock]() {
+            QByteArray raw = sock->readAll();
+            QJsonObject req = QJsonDocument::fromJson(raw).object();
+            QString cmd = req.value("command").toString();
+
+            QJsonObject resp;
+            if (cmd == "list-activity") {
+                QJsonArray items;
+                items.append(QJsonObject{
+                    {"path", "/Audio/Valley 48k mono.pcm"},
+                    {"status", "Started"},
+                    {"file_name", "Valley 48k mono.pcm"},
+                    {"parent_folder", "Audio"},
+                    {"size_bytes", 28800000.0},
+                    {"operation", "Upload"}
+                });
+                items.append(QJsonObject{
+                    {"path", "/Sierra survey 2026/Sensors"},
+                    {"status", "Queued"},
+                    {"file_name", "Sensors"},
+                    {"parent_folder", "Sierra survey 2026"},
+                    {"size_bytes", QJsonValue::Null},
+                    {"operation", "Create folder"}
+                });
+                resp["status"] = "ok";
+                resp["sync_status"] = "syncing";
+                resp["is_paused"] = false;
+                resp["offline_mode"] = false;
+                resp["count"] = 2;
+                resp["items"] = items;
+            } else {
+                resp["status"] = "ok";
+            }
+            sock->write(QJsonDocument(resp).toJson(QJsonDocument::Compact) + "\n");
+            sock->flush();
+        });
+    });
+
+    IpcClient client(socketPath);
+    MainWindow win(&client);
+    win.refreshActivity();
+
+    QTRY_COMPARE_WITH_TIMEOUT(win.activityModel()->rowCount(), 2, 2000);
+    QCOMPARE(win.activityModel()->data(win.activityModel()->index(0, ActivityTableModel::StatusColumn)).toString(), QString("Started"));
+    QCOMPARE(win.activityModel()->data(win.activityModel()->index(0, ActivityTableModel::FileNameColumn)).toString(), QString("Valley 48k mono.pcm"));
+    QCOMPARE(win.activityModel()->data(win.activityModel()->index(1, ActivityTableModel::SizeColumn)).toString(), QString::fromUtf8("—"));
+    QCOMPARE(win.activityModel()->data(win.activityModel()->index(1, ActivityTableModel::OperationColumn)).toString(), QString("Create folder"));
+    QCOMPARE(win.syncStatusLabel()->text(), QString("Syncing"));
+    QCOMPARE(win.pauseResumeButton()->text(), QString("Pause sync"));
+    QVERIFY(!win.emptyStateLabel()->isVisible());
+
+    win.showPage(MainWindow::SettingsPage);
+    QCOMPARE(win.currentPage(), MainWindow::SettingsPage);
+    win.showPage(MainWindow::AboutPage);
+    QCOMPARE(win.currentPage(), MainWindow::AboutPage);
 }
 
 int main(int argc, char *argv[]) {
