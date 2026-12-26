@@ -7,6 +7,7 @@
 #include <QTimer>
 
 #include "IpcClient.hpp"
+#include "MainWindow.hpp"
 #include "PreferencesDialog.hpp"
 #include "OnboardingDialog.hpp"
 
@@ -23,6 +24,7 @@ public:
     void start(bool trayAvailable);
     void initTray();
 
+    MainWindow *mainWindow();
     PreferencesDialog *preferencesDialog();
     OnboardingDialog *onboardingDialog() const { return m_onboardingDialog; }
     bool shouldShowOnboarding() const;
@@ -44,6 +46,7 @@ private slots:
     void onOpenFolder();
     void onTogglePause();
     void onRefresh();
+    void onShowActivity();
     void onShowPreferences();
     void onTrayActivated(QSystemTrayIcon::ActivationReason reason);
 
@@ -62,12 +65,14 @@ private:
     QTimer m_openFolderTimer;
 
     QAction *m_quotaAction;
+    QAction *m_actOpenApp;
     QAction *m_actOpenFolder;
     QAction *m_actPauseResume;
     QAction *m_actRefresh;
     QAction *m_actPreferences;
     QAction *m_actQuit;
 
+    MainWindow *m_mainWindow;
     PreferencesDialog *m_prefDialog;
     OnboardingDialog *m_onboardingDialog;
     QSettings *m_settings;
