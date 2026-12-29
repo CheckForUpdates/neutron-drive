@@ -1258,3 +1258,102 @@ fn test_ipc_list_errors_resolve_conflict_and_restore_trash() {
 
     daemon.stop();
 }
+
+#[test]
+fn test_ipc_list_activity_returns_queued_and_failed_items() {
+    let fixture = TestFixture::new();
+    let cache_dir = &fixture.cache_dir;
+
+    let f_queued = cache_dir.join("valley.pcm");
+    fs::write(&f_queued, vec![0u8; 2048]).unwrap();
+    fixture
+        .db
+        .upsert_node(
+            "/Audio/Valley 48k mono.pcm",
+            "/Audio",
+            "Valley 48k mono.pcm",
+            "file",
+            2048,
+            Some(100.0),
+            Some(&f_queued.to_string_lossy()),
+            Some(SyncStatus::MODIFIED),
+            None,
+            None,
+            Some("cid-valley"),
+            Some(1),
+            Some(false),
+            None,
+        )
+        .unwrap();
+
+    fixture
+        .db
+        .upsert_node(
+            "/Sierra survey 2026/Sensors",
+            "/Sierra survey 2026",
+            "Sensors",
+            "folder",
+            0,
+            Some(101.0),
+            None,
+            Some(SyncStatus::MODIFIED),
+            None,
+            None,
+            Some("cid-sensors"),
+            Some(1),
+            Some(false),
+            None,
+        )
+        .unwrap();
+
+    fixture
+        .db
+        .upsert_node(
+            "/Maps/Route.kml",
+            "/Maps",
+            "Route.kml",
+            "file",
+            512,
+            Some(102.0),
+            None,
+            Some(SyncStatus::ERROR),
+            None,
+            None,
+            Some("cid-route"),
+            Some(1),
+            Some(false),
+            Some("Network error"),
+        )
+        .unwrap();
+
+    let daemon = fixture.create_daemon_with_config(Config {
+        mount_point: fixture.mount_dir.to_string_lossy().to_string(),
+        auto_mount_on_start: false,
+        sync_paused: true,
+        ..Default::default()
+    });
+    daemon.start().expect("Daemon start failed");
+    let ipc = fixture.create_ipc_client();
+
+    let resp = ipc.send_command("list-activity", json!({})).unwrap();
+    assert_eq!(resp["status"], "ok");
+    assert_eq!(resp["count"], 3);
+
+    let items = resp["items"].as_array().unwrap();
+    assert_eq!(items[0]["file_name"], "Valley 48k mono.pcm");
+    assert_eq!(items[0]["parent_folder"], "Audio");
+    assert_eq!(items[0]["status"], "Queued");
+    assert_eq!(items[0]["operation"], "Upload");
+    assert_eq!(items[0]["size_bytes"], 2048);
+
+    assert_eq!(items[1]["file_name"], "Sensors");
+    assert_eq!(items[1]["parent_folder"], "Sierra survey 2026");
+    assert_eq!(items[1]["status"], "Queued");
+    assert_eq!(items[1]["operation"], "Create folder");
+    assert!(items[1]["size_bytes"].is_null());
+
+    assert_eq!(items[2]["file_name"], "Route.kml");
+    assert_eq!(items[2]["status"], "Failed");
+
+    daemon.stop();
+}

@@ -11,6 +11,44 @@ use crate::client::RemoteDrive;
 pub use crate::fuse_fs::ActivityRegistry;
 use crate::metadata_db::MetadataDB;
 use log::info;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ActivityItem {
+    pub path: String,
+    pub status: String,
+    pub file_name: String,
+    pub parent_folder: String,
+    pub size_bytes: Option<u64>,
+    pub operation: String,
+}
+
+impl ActivityItem {
+    pub fn from_node(node: &crate::metadata_db::Node, status: &str, operation: &str) -> Self {
+        let trimmed = node.parent_path.trim_matches('/');
+        let parent_folder = if trimmed.is_empty() {
+            "My Files".to_string()
+        } else {
+            trimmed.rsplit('/').next().unwrap_or("My Files").to_string()
+        };
+        let size_bytes = if node.node_type == "folder"
+            || node.size < 0
+            || (node.size == 0 && status != "Started")
+        {
+            None
+        } else {
+            Some(node.size as u64)
+        };
+        Self {
+            path: node.path.clone(),
+            status: status.to_string(),
+            file_name: node.name.clone(),
+            parent_folder,
+            size_bytes,
+            operation: operation.to_string(),
+        }
+    }
+}
 
 pub struct AppSyncStatus;
 
@@ -40,6 +78,7 @@ pub struct SyncEngine {
     status: Arc<Mutex<String>>,
     status_listeners: StatusListeners,
     tracked_paths: Arc<Mutex<HashSet<String>>>,
+    active_items: Arc<Mutex<Vec<ActivityItem>>>,
 }
 
 impl SyncEngine {
@@ -67,6 +106,7 @@ impl SyncEngine {
             status: Arc::new(Mutex::new(AppSyncStatus::IDLE.to_string())),
             status_listeners: Arc::new(Mutex::new(Vec::new())),
             tracked_paths: Arc::new(Mutex::new(tracked)),
+            active_items: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -166,6 +206,10 @@ impl SyncEngine {
         );
     }
 
+    pub fn active_items(&self) -> Vec<ActivityItem> {
+        self.active_items.lock().unwrap().clone()
+    }
+
     pub fn process_uploads(&self) {
         let max_mb = self.cache_max_size_mb.load(Ordering::SeqCst);
         let ttl_hours = self.cache_ttl_hours.load(Ordering::SeqCst);
@@ -180,6 +224,7 @@ impl SyncEngine {
             ttl_hours,
             &self.status,
             &self.status_listeners,
+            &self.active_items,
         );
     }
 
@@ -293,6 +338,7 @@ impl SyncEngine {
         let status = Arc::clone(&self.status);
         let listeners = Arc::clone(&self.status_listeners);
         let tracked_paths = Arc::clone(&self.tracked_paths);
+        let active_items = Arc::clone(&self.active_items);
 
         thread::Builder::new()
             .name("sync-engine".to_string())
@@ -339,6 +385,7 @@ impl SyncEngine {
                                 cache_ttl_hours.load(Ordering::SeqCst),
                                 &status,
                                 &listeners,
+                                &active_items,
                             );
                         }
                     }
@@ -387,6 +434,7 @@ impl SyncEngine {
         cache_ttl_hours: u64,
         status: &Arc<Mutex<String>>,
         listeners: &StatusListeners,
+        active_items: &Arc<Mutex<Vec<ActivityItem>>>,
     ) {
         if paused.load(Ordering::SeqCst) {
             return;
@@ -443,7 +491,7 @@ impl SyncEngine {
             }
 
             let local_path_str = match node.local_cache_path {
-                Some(p) => p,
+                Some(ref p) => p,
                 None => {
                     db.mark_upload_error(&cache_id, generation, "Local cache path missing");
                     Self::set_status_if_unpaused(paused, status, listeners, AppSyncStatus::ERROR);
@@ -475,6 +523,27 @@ impl SyncEngine {
             let _inflight_guard = InflightGuard {
                 activity,
                 cache_id: &cache_id,
+            };
+
+            let op = if node.node_type == "folder" {
+                "Create folder"
+            } else {
+                "Upload"
+            };
+            let item = ActivityItem::from_node(&node, "Started", op);
+            active_items.lock().unwrap().push(item);
+            struct ActiveItemGuard<'a> {
+                items: &'a Arc<Mutex<Vec<ActivityItem>>>,
+                path: String,
+            }
+            impl<'a> Drop for ActiveItemGuard<'a> {
+                fn drop(&mut self) {
+                    self.items.lock().unwrap().retain(|i| i.path != self.path);
+                }
+            }
+            let _active_item_guard = ActiveItemGuard {
+                items: active_items,
+                path: node.path.clone(),
             };
 
             Self::set_status_if_unpaused(paused, status, listeners, AppSyncStatus::SYNCING);

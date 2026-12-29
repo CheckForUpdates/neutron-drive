@@ -34,8 +34,11 @@ add_executable(neutron-drive-gui
     src/gui-cpp/main.cpp
     src/gui-cpp/IpcClient.cpp
     src/gui-cpp/QuotaWidget.cpp
+    src/gui-cpp/ActivityTableModel.cpp
+    src/gui-cpp/SpinnerWidget.cpp
     src/gui-cpp/PreferencesDialog.cpp
     src/gui-cpp/OnboardingDialog.cpp
+    src/gui-cpp/MainWindow.cpp
     src/gui-cpp/TrayCoordinator.cpp
 )
 target_compile_definitions(neutron-drive-gui PRIVATE NEUTRON_DRIVE_VERSION="${NEUTRON_DRIVE_VERSION}")
@@ -75,8 +78,11 @@ if(BUILD_TESTS)
         src/gui-cpp/IpcClient.cpp
         src/gui-cpp/TrayCoordinator.cpp
         src/gui-cpp/QuotaWidget.cpp
+        src/gui-cpp/ActivityTableModel.cpp
+        src/gui-cpp/SpinnerWidget.cpp
         src/gui-cpp/PreferencesDialog.cpp
         src/gui-cpp/OnboardingDialog.cpp
+        src/gui-cpp/MainWindow.cpp
     )
     target_link_libraries(test_ipc_async PRIVATE
         Qt6::Core
@@ -99,8 +105,11 @@ if(BUILD_TESTS)
         tests/test_onboarding.cpp
         src/gui-cpp/IpcClient.cpp
         src/gui-cpp/QuotaWidget.cpp
+        src/gui-cpp/ActivityTableModel.cpp
+        src/gui-cpp/SpinnerWidget.cpp
         src/gui-cpp/PreferencesDialog.cpp
         src/gui-cpp/OnboardingDialog.cpp
+        src/gui-cpp/MainWindow.cpp
         src/gui-cpp/TrayCoordinator.cpp
     )
     target_link_libraries(test_onboarding PRIVATE

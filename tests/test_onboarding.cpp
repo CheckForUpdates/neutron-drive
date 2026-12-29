@@ -64,7 +64,7 @@ void TestOnboarding::testTraylessStartup() {
     }
 
     QVERIFY(QApplication::quitOnLastWindowClosed());
-    QVERIFY(preferences->close());
+    QVERIFY(coordinator.mainWindow()->close());
 }
 
 void TestOnboarding::testFirstRunOnboardingStepFlowAndCompletionPersistence() {

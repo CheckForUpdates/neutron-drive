@@ -630,6 +630,62 @@ impl ProtonDriveDaemon {
             })
         });
 
+        // list-activity
+        let db_c = db.clone();
+        let sync_engine_c = Arc::clone(&sync_engine);
+        self.ipc_server.register_handler("list-activity", move |_| {
+            use crate::metadata_db::SyncStatus;
+            use crate::sync_engine::ActivityItem;
+            use std::collections::HashSet;
+
+            let mut seen = HashSet::new();
+            let mut items: Vec<ActivityItem> = Vec::new();
+
+            for active in sync_engine_c.active_items() {
+                if seen.insert(active.path.clone()) {
+                    items.push(active);
+                }
+            }
+
+            let pending = db_c.get_pending_nodes();
+            for node in pending
+                .iter()
+                .filter(|n| n.sync_status != SyncStatus::ERROR)
+            {
+                if seen.insert(node.path.clone()) {
+                    let op = if node.node_type == "folder" {
+                        "Create folder"
+                    } else {
+                        "Upload"
+                    };
+                    items.push(ActivityItem::from_node(node, "Queued", op));
+                }
+            }
+            for node in pending
+                .iter()
+                .filter(|n| n.sync_status == SyncStatus::ERROR)
+            {
+                if seen.insert(node.path.clone()) {
+                    let op = if node.node_type == "folder" {
+                        "Create folder"
+                    } else {
+                        "Upload"
+                    };
+                    items.push(ActivityItem::from_node(node, "Failed", op));
+                }
+            }
+
+            let count = items.len();
+            serde_json::json!({
+                "status": "ok",
+                "sync_status": sync_engine_c.status(),
+                "is_paused": sync_engine_c.is_paused(),
+                "offline_mode": sync_engine_c.is_offline_mode(),
+                "count": count,
+                "items": items,
+            })
+        });
+
         // resolve-conflict
         let db_c = db.clone();
         let cache_dir_c = cache_dir.clone();
