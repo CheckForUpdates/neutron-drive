@@ -13,10 +13,10 @@ use super::crypto::{
     ExtendedAttributes, NameHasher, SessionKey, Sha1Hasher, UnlockedKey,
 };
 use super::endpoints::{
-    BlockMetadata, CodeResponse, ContentUploadLink, DriveEndpoints, NewBlockItem,
-    NewBlocksParameters, NewFileParameters, UpdateRevisionParameters, VerifierInfo,
+    BlockMetadata, CodeResponse, ContentUploadLink, CreateRevisionParameters, DriveEndpoints,
+    NewBlockItem, NewBlocksParameters, NewFileParameters, UpdateRevisionParameters, VerifierInfo,
 };
-use super::http::{PdHttpClient, RateLimitFamily};
+use super::http::{HttpError, PdHttpClient, RateLimitFamily};
 
 pub const BLOCK_SIZE: usize = 4 * 1024 * 1024; // 4 MiB
 
@@ -420,7 +420,7 @@ pub fn upload_file_blocks(
     parent_link_id: &str,
     parent_pub_key: &str,
     parent_hash_key: &[u8],
-    existing_link: Option<(&str, &str)>,
+    existing_link: Option<(&str, &str, Option<&str>)>,
     existing_file_node_key: Option<&UnlockedKey>,
     local_file: &Path,
     target_name: &str,
@@ -443,9 +443,13 @@ pub fn upload_file_blocks(
         .unwrap_or(0);
 
     // 1. Resolve/create file link, revision, node key, and content session key
+    let client_uid = vault
+        .snapshot()
+        .map(|s| s.uid)
+        .unwrap_or_else(|| "linux-drive".to_string());
     let is_new_revision = existing_link.is_some();
     let (link_id, revision_id, file_unlocked, session_key, name_hash_opt) =
-        if let Some((ex_link_id, kp_b64)) = existing_link {
+        if let Some((ex_link_id, kp_b64, current_rev_id)) = existing_link {
             let ex_unlocked = existing_file_node_key
                 .cloned()
                 .ok_or_else(|| "Existing file node key not unlocked".to_string())?;
@@ -453,8 +457,56 @@ pub fn upload_file_blocks(
                 .decode(kp_b64.trim())
                 .map_err(|e| format!("Invalid existing ContentKeyPacket base64: {}", e))?;
             let sk = Decryptor::decrypt_content_key_packet(&kp_bytes, &ex_unlocked)?;
-            let new_rev = DriveEndpoints::create_revision(http, share_id, ex_link_id)
-                .map_err(|e| format!("Failed creating new revision: {}", e))?;
+            let params = CreateRevisionParameters {
+                current_revision_id: current_rev_id.map(str::to_string),
+                client_uid: Some(client_uid.clone()),
+                intended_upload_size: Some(total_size),
+            };
+            let mut new_rev = None;
+            let max_attempts = 3;
+            for attempt in 0..max_attempts {
+                match DriveEndpoints::create_revision(http, volume_id, ex_link_id, &params) {
+                    Ok(resp) => {
+                        new_rev = Some(resp);
+                        break;
+                    }
+                    Err(HttpError::Status {
+                        code: Some(2500),
+                        details: Some(ref details),
+                        ..
+                    }) if attempt + 1 < max_attempts => {
+                        let draft_rev_id = details
+                            .get("ConflictDraftRevisionID")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty());
+                        let draft_client_uid = details
+                            .get("ConflictDraftClientUID")
+                            .and_then(|v| v.as_str());
+                        if let Some(draft_id) = draft_rev_id {
+                            if draft_client_uid == Some(client_uid.as_str()) {
+                                DriveEndpoints::delete_revision(
+                                    http, volume_id, ex_link_id, draft_id,
+                                )
+                                .map_err(|e| {
+                                    format!(
+                                        "Failed deleting stale draft revision {}: {}",
+                                        draft_id, e
+                                    )
+                                })?;
+                                continue;
+                            }
+                        }
+                        return Err(format!(
+                            "Failed creating new revision: draft conflict (code 2500): {}",
+                            details
+                        ));
+                    }
+                    Err(e) => return Err(format!("Failed creating new revision: {}", e)),
+                }
+            }
+            let new_rev = new_rev.ok_or_else(|| {
+                "Failed creating new revision after retrying stale draft".to_string()
+            })?;
             if new_rev.code != 1000 && new_rev.code != 1001 {
                 return Err(format!(
                     "Create revision rejected with code {}",
@@ -498,10 +550,7 @@ pub fn upload_file_blocks(
                 content_key_packet: kp_b64,
                 content_key_packet_signature: kp_sig,
                 mime_type: "application/octet-stream".to_string(),
-                client_uid: vault
-                    .snapshot()
-                    .map(|s| s.uid)
-                    .unwrap_or_else(|| "linux-drive".to_string()),
+                client_uid,
             };
             let created = DriveEndpoints::create_file(http, share_id, &params)
                 .map_err(|e| format!("Failed creating remote file: {}", e))?;
@@ -573,11 +622,15 @@ pub fn upload_file_blocks(
             let verif_code = BASE64
                 .decode(verif_resp.verification_code.trim())
                 .map_err(|e| format!("Invalid VerificationCode base64: {}", e))?;
+            let verif_code_len = verif_code.len();
             if !verif_resp.content_key_packet.trim().is_empty() {
                 let kp_bytes = BASE64
                     .decode(verif_resp.content_key_packet.trim())
                     .map_err(|e| format!("Invalid verification ContentKeyPacket base64: {}", e))?;
-                let _ = Decryptor::decrypt_content_key_packet(&kp_bytes, &file_unlocked)?;
+                let verif_sk = Decryptor::decrypt_content_key_packet(&kp_bytes, &file_unlocked)?;
+                if verif_sk.as_bytes() != session_key.as_bytes() {
+                    return Err("Verification ContentKeyPacket session key mismatch".to_string());
+                }
             }
 
             let mut block_items = Vec::with_capacity(prepared_blocks.len());
@@ -598,7 +651,7 @@ pub fn upload_file_blocks(
 
             let req_blocks = NewBlocksParameters {
                 address_id: addr.address_id.clone(),
-                share_id: share_id.to_string(),
+                volume_id: volume_id.to_string(),
                 link_id: link_id.clone(),
                 revision_id: revision_id.clone(),
                 block_list: block_items,
@@ -620,7 +673,8 @@ pub fn upload_file_blocks(
                 ));
             }
 
-            let mut upload_targets: Vec<(&str, Option<&str>, &[u8])> =
+            type UploadTarget<'a> = (usize, &'a str, Option<&'a str>, bool, &'a [u8]);
+            let mut upload_targets: Vec<UploadTarget<'_>> =
                 Vec::with_capacity(links_resp.upload_links.len());
             let all_have_index = links_resp.upload_links.iter().all(|l| l.index.is_some());
             if all_have_index {
@@ -632,21 +686,35 @@ pub fn upload_file_blocks(
                         .ok_or_else(|| {
                             format!("Upload link returned unknown block index {}", target_idx)
                         })?;
+                    let used_bare_url = link
+                        .bare_url
+                        .as_deref()
+                        .is_some_and(|b| !b.trim().is_empty());
                     let (url, token) = block_upload_target(link)?;
-                    upload_targets.push((url, token, enc_data.as_slice()));
+                    upload_targets.push((
+                        target_idx,
+                        url,
+                        token,
+                        used_bare_url,
+                        enc_data.as_slice(),
+                    ));
                 }
             } else {
-                for (link, (_, enc_data)) in
+                for (link, (blk_idx, enc_data)) in
                     links_resp.upload_links.iter().zip(encrypted_blocks.iter())
                 {
+                    let used_bare_url = link
+                        .bare_url
+                        .as_deref()
+                        .is_some_and(|b| !b.trim().is_empty());
                     let (url, token) = block_upload_target(link)?;
-                    upload_targets.push((url, token, enc_data.as_slice()));
+                    upload_targets.push((*blk_idx, url, token, used_bare_url, enc_data.as_slice()));
                 }
             }
 
             thread::scope(|s| -> Result<(), String> {
                 let mut handles = Vec::with_capacity(upload_targets.len());
-                for (url, token, enc_data) in upload_targets {
+                for (blk_idx, url, token, used_bare_url, enc_data) in upload_targets {
                     let handle = s.spawn(move || {
                         let resp_bytes = http
                             .upload_multipart_block_with_token(
@@ -656,7 +724,31 @@ pub fn upload_file_blocks(
                                 enc_data,
                                 true,
                             )
-                            .map_err(|e| format!("Block upload failed: {}", e))?;
+                            .map_err(|e| {
+                                let base = url.split('?').next().unwrap_or(url);
+                                let url_sanitized = if !used_bare_url {
+                                    match base.rsplit_once('/') {
+                                        Some((prefix, _)) => format!("{}/<redacted>", prefix),
+                                        None => "<redacted>".to_string(),
+                                    }
+                                } else {
+                                    base.to_string()
+                                };
+                                let enc_head_hex = hex::encode(&enc_data[..enc_data.len().min(8)]);
+                                log::warn!(
+                                    "Block upload rejected: is_new_revision={} blk_idx={} url={} used_bare_url={} has_token={} verif_code_len={} enc_len={} enc_head_hex={} err={}",
+                                    is_new_revision,
+                                    blk_idx,
+                                    url_sanitized,
+                                    used_bare_url,
+                                    token.is_some(),
+                                    verif_code_len,
+                                    enc_data.len(),
+                                    enc_head_hex,
+                                    e
+                                );
+                                format!("Block upload failed: {}", e)
+                            })?;
                         if let Ok(code_resp) = serde_json::from_slice::<CodeResponse>(&resp_bytes) {
                             code_resp.ensure_ok("Block upload")?;
                         }
@@ -697,7 +789,7 @@ pub fn upload_file_blocks(
 
         let commit_resp = DriveEndpoints::update_revision(
             http,
-            share_id,
+            volume_id,
             &link_id,
             &revision_id,
             &UpdateRevisionParameters {
@@ -713,7 +805,7 @@ pub fn upload_file_blocks(
 
     if let Err(err) = upload_body_res {
         if is_new_revision {
-            let _ = DriveEndpoints::delete_revision(http, share_id, &link_id, &revision_id);
+            let _ = DriveEndpoints::delete_revision(http, volume_id, &link_id, &revision_id);
         } else {
             let _ =
                 DriveEndpoints::delete_draft_links(http, volume_id, std::slice::from_ref(&link_id));

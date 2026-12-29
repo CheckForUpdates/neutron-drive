@@ -22,6 +22,18 @@ pub trait RemoteDrive: Send + Sync {
         remote_parent_path: &str,
         conflict_strategy: &str,
     ) -> bool;
+    fn upload_file_detailed(
+        &self,
+        local_file: &Path,
+        remote_parent_path: &str,
+        conflict_strategy: &str,
+    ) -> Result<(), String> {
+        if self.upload_file(local_file, remote_parent_path, conflict_strategy) {
+            Ok(())
+        } else {
+            Err("Upload command failed".to_string())
+        }
+    }
     fn create_folder(&self, remote_parent: &str, folder_name: &str) -> bool;
     fn rename(&self, remote_path: &str, new_name: &str) -> bool;
     fn move_node(&self, source_path: &str, target_parent_path: &str) -> bool;

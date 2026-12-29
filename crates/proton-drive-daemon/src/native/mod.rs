@@ -1016,6 +1016,16 @@ impl RemoteDrive for NativeProtonClient {
         remote_parent_path: &str,
         conflict_strategy: &str,
     ) -> bool {
+        self.upload_file_detailed(local_file, remote_parent_path, conflict_strategy)
+            .is_ok()
+    }
+
+    fn upload_file_detailed(
+        &self,
+        local_file: &Path,
+        remote_parent_path: &str,
+        conflict_strategy: &str,
+    ) -> Result<(), String> {
         let res = (|| -> Result<(), String> {
             let file_name = local_file
                 .file_name()
@@ -1101,7 +1111,11 @@ impl RemoteDrive for NativeProtonClient {
                         let kp = ex.content_key_packet.clone().ok_or_else(|| {
                             format!("ContentKeyPacket missing for existing file {}", ex.link_id)
                         })?;
-                        (file_name.to_string(), Some((ex.link_id, kp)), Some(ex_key))
+                        (
+                            file_name.to_string(),
+                            Some((ex.link_id, kp, ex.revision_id)),
+                            Some(ex_key),
+                        )
                     }
                 }
                 None => (file_name.to_string(), None, None),
@@ -1109,7 +1123,7 @@ impl RemoteDrive for NativeProtonClient {
 
             let existing_ref = existing_opt
                 .as_ref()
-                .map(|(lid, kp)| (lid.as_str(), kp.as_str()));
+                .map(|(lid, kp, rev_id)| (lid.as_str(), kp.as_str(), rev_id.as_deref()));
 
             let uploaded = transfer::upload_file_blocks(
                 &self.http,
@@ -1162,7 +1176,7 @@ impl RemoteDrive for NativeProtonClient {
                 local_file, remote_parent_path, e
             );
         }
-        res.is_ok()
+        res
     }
 
     fn create_folder(&self, remote_parent: &str, folder_name: &str) -> bool {

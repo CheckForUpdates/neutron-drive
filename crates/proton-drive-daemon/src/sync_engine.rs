@@ -505,12 +505,14 @@ impl SyncEngine {
             let remote_parent = format!("/my-files/{}", node.parent_path.trim_matches('/'));
             let clean_parent = remote_parent.trim_end_matches('/');
 
-            let success = client.upload_file(&snapshot, clean_parent, "create-new-revision");
-            if success {
-                db.acknowledge_upload(&cache_id, generation);
-            } else {
-                db.mark_upload_error(&cache_id, generation, "Upload command failed");
-                Self::set_status_if_unpaused(paused, status, listeners, AppSyncStatus::ERROR);
+            match client.upload_file_detailed(&snapshot, clean_parent, "create-new-revision") {
+                Ok(()) => {
+                    db.acknowledge_upload(&cache_id, generation);
+                }
+                Err(err) => {
+                    db.mark_upload_error(&cache_id, generation, &err);
+                    Self::set_status_if_unpaused(paused, status, listeners, AppSyncStatus::ERROR);
+                }
             }
         }
 

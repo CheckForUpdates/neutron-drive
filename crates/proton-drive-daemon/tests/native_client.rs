@@ -135,6 +135,9 @@ struct MockServerState {
     list_children_calls: usize,
     create_file_calls: usize,
     create_revision_calls: usize,
+    create_revision_payloads: Vec<serde_json::Value>,
+    create_revision_conflict_once: Option<(String, String)>,
+    fail_create_revision_once: Option<(u16, i64, String)>,
     new_blocks_calls: usize,
     delete_revision_calls: usize,
     deleted_revisions: Vec<(String, String)>,
@@ -337,6 +340,9 @@ impl MockServerState {
             list_children_calls: 0,
             create_file_calls: 0,
             create_revision_calls: 0,
+            create_revision_payloads: Vec::new(),
+            create_revision_conflict_once: None,
+            fail_create_revision_once: None,
             new_blocks_calls: 0,
             delete_revision_calls: 0,
             deleted_revisions: Vec::new(),
@@ -1432,12 +1438,35 @@ fn handle_http_connection(
             );
         }
         ("POST", p)
-            if p.starts_with(&format!("/drive/shares/{}/files/", st.share_id))
+            if p.starts_with(&format!("/drive/v2/volumes/{}/files/", st.volume_id))
                 && p.ends_with("/revisions") =>
         {
             st.create_revision_calls += 1;
+            let req_body: serde_json::Value =
+                serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+            st.create_revision_payloads.push(req_body);
+            if let Some((status, code, msg)) = st.fail_create_revision_once.take() {
+                reply_json(&mut stream, status, json!({"Code": code, "Error": msg}));
+                return Ok(());
+            }
+            if let Some((draft_rev_id, draft_client_uid)) = st.create_revision_conflict_once.take()
+            {
+                reply_json(
+                    &mut stream,
+                    409,
+                    json!({
+                        "Code": 2500,
+                        "Error": "Draft already exists",
+                        "Details": {
+                            "ConflictDraftRevisionID": draft_rev_id,
+                            "ConflictDraftClientUID": draft_client_uid,
+                        }
+                    }),
+                );
+                return Ok(());
+            }
             let fid = p
-                .trim_start_matches(&format!("/drive/shares/{}/files/", st.share_id))
+                .trim_start_matches(&format!("/drive/v2/volumes/{}/files/", st.volume_id))
                 .trim_end_matches("/revisions")
                 .to_string();
             let rev_id = st.next_id("rev");
@@ -1491,6 +1520,11 @@ fn handle_http_connection(
         ("POST", "/drive/blocks") => {
             st.new_blocks_calls += 1;
             let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(req["VolumeID"].as_str(), Some(st.volume_id.as_str()));
+            assert!(
+                req.get("ShareID").is_none(),
+                "POST /drive/blocks should send VolumeID instead of deprecated ShareID"
+            );
             let rev_id = req["RevisionID"].as_str().unwrap().to_string();
             let list = req["BlockList"].as_array().unwrap();
             let mut upload_links = Vec::new();
@@ -1586,7 +1620,7 @@ fn handle_http_connection(
             reply_json(&mut stream, 200, json!({"Code": 1000}));
         }
         ("PUT", p)
-            if p.starts_with(&format!("/drive/shares/{}/files/", st.share_id))
+            if p.starts_with(&format!("/drive/v2/volumes/{}/files/", st.volume_id))
                 && p.contains("/revisions/") =>
         {
             if st.fail_update_revision {
@@ -1597,7 +1631,7 @@ fn handle_http_connection(
                 );
                 return Ok(());
             }
-            let rest = p.trim_start_matches(&format!("/drive/shares/{}/files/", st.share_id));
+            let rest = p.trim_start_matches(&format!("/drive/v2/volumes/{}/files/", st.volume_id));
             let (fid, rev_id) = rest.split_once("/revisions/").unwrap();
             let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
             if let Some(link) = st.links.get_mut(fid) {
@@ -1609,10 +1643,10 @@ fn handle_http_connection(
             reply_json(&mut stream, 200, json!({"Code": 1000}));
         }
         ("DELETE", p)
-            if p.starts_with(&format!("/drive/shares/{}/files/", st.share_id))
+            if p.starts_with(&format!("/drive/v2/volumes/{}/files/", st.volume_id))
                 && p.contains("/revisions/") =>
         {
-            let rest = p.trim_start_matches(&format!("/drive/shares/{}/files/", st.share_id));
+            let rest = p.trim_start_matches(&format!("/drive/v2/volumes/{}/files/", st.volume_id));
             let (fid, rev_id) = rest.split_once("/revisions/").unwrap();
             st.delete_revision_calls += 1;
             st.deleted_revisions
@@ -4071,6 +4105,19 @@ fn test_native_transfer_new_file_upload_and_revision_replacement() {
     let st_snap = server.state.lock().unwrap();
     assert_eq!(st_snap.create_file_calls, 1);
     assert_eq!(st_snap.create_revision_calls, 1);
+    let rev_req = st_snap
+        .create_revision_payloads
+        .first()
+        .expect("create_revision JSON payload recorded");
+    assert_eq!(rev_req["CurrentRevisionID"].as_str(), Some(rev_v1.as_str()));
+    assert!(rev_req["ClientUID"]
+        .as_str()
+        .map(|s| !s.is_empty())
+        .unwrap_or(false));
+    assert_eq!(
+        rev_req["IntendedUploadSize"].as_i64(),
+        Some(v2.len() as i64)
+    );
     let rev_v2 = st_snap
         .links
         .get(&file_id)
@@ -4637,4 +4684,95 @@ fn test_native_restore_from_trash_endpoint() {
 
     let items = client.list_path("/my-files").unwrap();
     assert!(items.iter().any(|n| n.name == "recoverable.txt"));
+}
+
+#[test]
+fn test_native_create_revision_stale_draft_conflict_recovery() {
+    let fixture = TestFixture::new();
+    let (server, client) = new_client_and_server(&fixture, false);
+    client
+        .authenticate("alice@proton.me", "super-secret-password", None)
+        .unwrap();
+
+    let up_dir = fixture.root_path().join("up_stale_draft");
+    fs::create_dir_all(&up_dir).unwrap();
+    let src = up_dir.join("note.md");
+    fs::write(&src, b"version-1-initial-content").unwrap();
+    assert!(client
+        .upload_file_detailed(&src, "/my-files", "create-new-revision")
+        .is_ok());
+
+    let (file_id, rev_v1, client_uid) = {
+        let st = server.state.lock().unwrap();
+        let link = st
+            .links
+            .values()
+            .find(|l| l.link_id != st.root_link_id && l.link_type == 2)
+            .expect("Uploaded file link");
+        (
+            link.link_id.clone(),
+            link.active_revision_id.clone().unwrap(),
+            st.uid.clone(),
+        )
+    };
+
+    server.state.lock().unwrap().create_revision_conflict_once =
+        Some(("stale_draft_1".to_string(), client_uid));
+
+    let v2 = b"version-2-after-stale-draft-cleanup";
+    fs::write(&src, v2).unwrap();
+    client
+        .upload_file_detailed(&src, "/my-files", "create-new-revision")
+        .expect("upload should recover from matching stale draft conflict");
+
+    let st_snap = server.state.lock().unwrap();
+    assert_eq!(st_snap.create_revision_calls, 2);
+    assert_eq!(st_snap.delete_revision_calls, 1);
+    assert!(st_snap
+        .deleted_revisions
+        .iter()
+        .any(|(fid, rid)| fid == &file_id && rid == "stale_draft_1"));
+    assert_eq!(
+        st_snap.create_revision_payloads[0]["CurrentRevisionID"].as_str(),
+        Some(rev_v1.as_str())
+    );
+    drop(st_snap);
+
+    let dl_dir = fixture.root_path().join("dl_stale_draft");
+    fs::create_dir_all(&dl_dir).unwrap();
+    client
+        .download_file_checked("/my-files/note.md", &dl_dir, "overwrite")
+        .unwrap();
+    assert_eq!(fs::read(dl_dir.join("note.md")).unwrap(), v2);
+}
+
+#[test]
+fn test_native_upload_file_detailed_surfaces_api_error() {
+    let fixture = TestFixture::new();
+    let (server, client) = new_client_and_server(&fixture, false);
+    client
+        .authenticate("alice@proton.me", "super-secret-password", None)
+        .unwrap();
+
+    let up_dir = fixture.root_path().join("up_err_detail");
+    fs::create_dir_all(&up_dir).unwrap();
+    let src = up_dir.join("doc.md");
+    fs::write(&src, b"initial").unwrap();
+    assert!(client
+        .upload_file_detailed(&src, "/my-files", "create-new-revision")
+        .is_ok());
+
+    server.state.lock().unwrap().fail_create_revision_once =
+        Some((422, 2001, "Missing CurrentRevisionID field".to_string()));
+
+    fs::write(&src, b"updated").unwrap();
+    let err = client
+        .upload_file_detailed(&src, "/my-files", "create-new-revision")
+        .expect_err("expected detailed upload error");
+    assert!(err.contains("422"), "expected HTTP status in error: {err}");
+    assert!(err.contains("2001"), "expected API code in error: {err}");
+    assert!(
+        err.contains("Missing CurrentRevisionID field"),
+        "expected API message in error: {err}"
+    );
 }
