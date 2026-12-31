@@ -11,7 +11,7 @@ fn test_ipc_ping_and_command() {
     let server = IpcServer::new(sock_path.clone());
     server.register_handler(
         "ping",
-        |_| json!({"status": "ok", "app": "Proton Drive Test", "version": "3.0.3"}),
+        |_| json!({"status": "ok", "app": "Proton Drive Test", "version": "0.1.0"}),
     );
     server.register_handler("echo", |args| json!({"status": "ok", "echoed": args}));
 

@@ -1,124 +1,135 @@
-# Neutron Drive (Unofficial Linux Client for Proton Drive)
+# Neutron Drive - Unofficial Proton Drive Client for Linux
 
-An unofficial, native, high-performance desktop client and virtual filesystem for [Proton Drive](https://proton.me/drive) on Linux, architecturally informed by the official macOS client (`ProtonDriveMac` and `ProtonDriveFileProviderMac`).
+A native Linux desktop client and kernel FUSE virtual filesystem for [Proton Drive](https://proton.me/drive), written in **Rust** (`neutron-drive-daemon`) and **C++17 / Qt6** (`neutron-drive-gui`).
 
-Unlike web-based or Electron/Tauri wrappers that wrap Proton's web application inside a browser engine, **Neutron Drive** is a **true native desktop client** featuring:
-- **Virtual Filesystem (Files-on-Demand):** Mounts your Proton Drive via **FUSE** (`~/NeutronDrive`) with instant metadata browsing and on-demand streaming hydration implemented in pure Rust (`fuser`).
-- **No Arbitrary File Caps:** Handles multi-gigabyte files with chunked uploads and streaming decryption without browser memory caps.
-- **Low Resource Footprint:** Operates with minimal memory overhead as a native unprivileged background daemon, avoiding full browser rendering engines.
-- **Native Qt6 System Tray:** System tray menu with real-time status badges (*Synced*, *Syncing*, *Paused*, *Offline*, *Error*), storage quota indicators, and non-blocking asynchronous IPC controls.
-- **Transactional SQLite Engine:** Local caching and indexing with WAL mode and crash recovery.
-- **Decoupled Daemon & IPC:** Headless background daemon manageable via authenticated Unix domain sockets (`SO_PEERCRED`), CLI, or `systemd --user`.
+Instead of wrapping Proton's web app inside Electron or a browser engine, **Neutron Drive** speaks the Proton Drive protocol directly in pure Rust and mounts your cloud storage as a real POSIX filesystem with strong local data-safety guarantees.
 
-> **Pre-Release & Third-Party Notice:** Neutron Drive is an independent, unofficial third-party application and is not affiliated with, endorsed by, or supported by Proton AG. Automated test suites validate filesystem and sync invariants against isolated local mocks (`FakeRemoteDrive`); evaluate live FUSE mounts first with a dedicated, disposable Proton Drive test account and non-sensitive data before using personal files.
+> **Pre-Release & Third-Party Notice:** Neutron Drive (`0.1.0` pre-release) is an independent, unofficial open-source project and is **not** affiliated with, endorsed by, or supported by Proton AG. Automated CI suites validate filesystem and sync invariants against isolated local mocks (`FakeRemoteDrive`); the three opt-in live interoperability tests run manually against a disposable Proton Drive account. Evaluate live FUSE mounts with a dedicated, disposable test account and non-sensitive data before using personal files.
 
 ---
 
-## Architecture Overview
+## Why Neutron Drive
 
-This project translates the macOS client architecture into native Linux desktop and kernel primitives:
+- **Pure-Rust Files-on-Demand (`/dev/fuse`):** Mounts Proton Drive at `~/NeutronDrive` using `fuser` (`default-features = false`, no C `libfuse` linkage) with instant metadata browsing and on-demand streaming hydration.
+- **No Browser Memory Caps:** Streams 4 MiB encrypted/decrypted chunks directly via `pgp 0.21` and `reqwest`/`rustls`, avoiding web-app file-size limits and heavy renderer overhead.
+- **Data-Safety First:** Persists dirty intent in transactional SQLite WAL before mutating cached files, protects open writers and in-flight transfers via a shared `ActivityRegistry`, propagates real `fsync`/`flush` durability errors, and recovers interrupted uploads on restart.
+- **Everyday Desktop Features:** Offline pinning (with Dolphin & Nautilus context-menu actions), trash restore, transactional conflict resolution (`keep-local`, `keep-remote`, `keep-both`), quota bar, activity view, and guided onboarding.
+- **Hardened Local Boundaries:** Owner-only permissions (`0700` dirs / `0600` files & sockets), Unix domain socket IPC gated by Linux `SO_PEERCRED` caller UID verification, `zeroize` secret scrubbing, and Linux Secret Service (`zbus`) / encrypted `SessionVault` storage.
+- **Honest Protocol Identification:** Identifies as `external-drive-neutron_drive@0.1.0-alpha+linux` with exponential backoff on `429` and transient `5xx` responses following [`ProtonDriveApps/sdk`](https://github.com/ProtonDriveApps/sdk) usage guidelines.
 
+---
+
+## Architecture
+
+```text
+┌────────────────────────────────────────────────────────────────┐
+│                  Linux Desktop & User Entrypoints              │
+│   Qt6 Desktop / System Tray   ·   CLI   ·   Dolphin / Nautilus │
+└───────────────────────────────┬────────────────────────────────┘
+                                │ Unix Domain Socket IPC
+                                │ (0600, SO_PEERCRED UID check)
+                                ▼
+┌────────────────────────────────────────────────────────────────┐
+│               neutron-drive-daemon (Pure Rust)                 │
+│  ┌──────────────────┐  ┌──────────────────┐  ┌──────────────┐  │
+│  │  ProtonDriveFUSE │  │    SyncEngine    │  │  Native API  │  │
+│  │  /dev/fuse ABI   │  │  Upload / Retry  │  │ SRP-6a / SSO │  │
+│  └────────┬─────────┘  └────────┬─────────┘  │ OpenPGP/4MiB │  │
+│           └──────────┬──────────┘            └──────┬───────┘  │
+│                      ▼                              ▼          │
+│         ActivityRegistry (open writers)    RateLimitGate       │
+│         SQLite MetadataDB (WAL, atomic)    SessionVault (zbus) │
+└────────────────────────────────────────────────────────────────┘
 ```
-┌────────────────────────────────────────────────────────┐
-│               macOS Client (Reference)                 │
-├──────────────────────────┬─────────────────────────────┤
-│ ProtonDriveMac (Status)  │ SwiftUI / AppKit Menu Bar   │
-│ ProtonDriveFileProvider  │ NSFileProviderReplicatedExt │
-│ PDCore Metadata Store    │ Core Data (SQLite schema)   │
-│ PDCore & PDSDKCore       │ OpenPGP / Streaming chunks  │
-│ Keychain                 │ macOS Security Framework    │
-└──────────────────────────┴─────────────────────────────┘
-                            ▼
-┌────────────────────────────────────────────────────────┐
-│              Neutron Drive (Native Port)               │
-├──────────────────────────┬─────────────────────────────┤
-│ Qt6 System Tray          │ QSystemTrayIcon & Menus (C++)│
-│ FUSE Virtual Filesystem  │ Files-On-Demand (fuser Rust)│
-│ Local Metadata Engine    │ SQLite3 (rusqlite bundled)  │
-│ Sync & Daemon Engine     │ Async Tokio streaming sync  │
-│ Secret Storage / Auth    │ Browser + OpenPGP + Keyring │
-│ Process Control          │ Unix Domain Socket IPC      │
-└──────────────────────────┴─────────────────────────────┘
-```
 
-### Module Breakdown
+### Repository Layout
 
-```
+```text
 neutron-drive/
-├── CMakeLists.txt                  # CMake build configuration, CTest runner, CPack, and install rules
-├── install.sh                      # Shell installer supporting --prefix, DESTDIR, and --uninstall
-├── packaging/
-│   └── arch/PKGBUILD               # Arch Linux PKGBUILD recipe
-├── .github/workflows/
-│   └── ci.yml                      # CI verification gates and package builds
+├── CMakeLists.txt                  # CMake build, CTest runner, CPack, and install rules
+├── install.sh                      # Installer supporting --prefix, --check, --update, DESTDIR, --uninstall, --purge-data
 ├── bin/
-│   └── neutron-drive               # Multi-directory launcher resolving native binaries
+│   └── neutron-drive               # Unified launcher resolving native binaries
 ├── desktop/
 │   ├── neutron-drive.desktop       # XDG desktop application entry
 │   └── neutron-drive.service       # Systemd user service unit for headless operation
 ├── assets/icons/                   # Original Neutron Drive SVG and PNG icon set (16px to 512px)
+├── packaging/
+│   ├── arch/PKGBUILD               # Arch Linux PKGBUILD recipe
+│   ├── rpm/neutron-drive.spec      # Fedora / RHEL RPM spec
+│   ├── flatpak/                    # Experimental Flatpak manifest (see sandbox caveat in docs)
+│   ├── dolphin/                    # KDE Dolphin offline-pinning service menu
+│   └── nautilus/                   # GNOME Files (Nautilus) pin/unpin scripts
+├── .github/workflows/              # CI gates and release packaging
+├── docs/
+│   ├── data-safety-fixes.md        # Core storage, durability, and concurrency invariants
+│   ├── live-testing.md             # Disposable-account live interop and FUSE smoke checklist
+│   ├── packaging-and-desktop.md    # Distro packaging, Wayland tray, and file-manager integration
+│   ├── third-party-artifacts.md    # SDK compliance, dependency provenance, and crypto migration note
+│   └── agent-workflow.md           # Repository agent workflow notes
 ├── crates/
 │   └── proton-drive-daemon/        # Native Rust backend daemon & CLI
-│       ├── Cargo.toml              # Rust crate manifest (fuser, rusqlite, tokio, clap)
+│       ├── Cargo.toml              # Rust manifest (fuser, rusqlite, pgp, reqwest, zbus, tokio, clap)
 │       ├── src/
 │       │   ├── lib.rs              # Library exports and public interfaces
-│       │   ├── main.rs             # Daemon and CLI command-line entrypoint
+│       │   ├── main.rs             # Daemon and CLI entrypoint
 │       │   ├── client.rs           # RemoteDrive trait and FakeRemoteDrive test double
 │       │   ├── config.rs           # Atomic configuration management (0700/0600)
-│       │   ├── daemon.rs           # Daemon orchestration, session lifecycle, and cached status
-│       │   ├── fuse_fs.rs          # FUSE filesystem, inode mapping, and ActivityRegistry
+│       │   ├── daemon.rs           # Session lifecycle, IPC handlers, and cached status
+│       │   ├── fuse_fs.rs          # Kernel FUSE filesystem, inode map, and ActivityRegistry
 │       │   ├── ipc.rs              # Unix domain socket IPC server/client with SO_PEERCRED
-│       │   ├── metadata_db.rs      # SQLite database, schema migrations, and crash recovery
-│       │   ├── native/             # Pure-Rust Proton API, SRP-6a, OpenPGP, events, transfers
-│       │   └── sync_engine.rs      # Upload coordinator with open-writer protection
+│       │   ├── metadata_db.rs      # SQLite WAL metadata store, migrations, and crash recovery
+│       │   ├── sync_engine.rs      # Upload coordinator with open-writer and pause protection
+│       │   └── native/             # Pure-Rust Proton API, SRP-6a, SSO fork, OpenPGP, events, transfers
 │       └── tests/                  # Authoritative Rust integration test suites
 │           ├── daemon_control.rs   # Daemon lifecycle, configuration, and graceful stop
 │           ├── data_safety.rs      # Open-writer coordination and durability error tests
+│           ├── installer.rs        # Installer, upgrade, uninstall, and purge safety tests
 │           ├── migration.rs        # Transactional schema migrations and path safety
-│           ├── namespace.rs        # Move, rename, and subtree atomicity tests
-│           ├── native_client.rs    # Native SRP, OpenPGP, transfer, and event recovery tests
+│           ├── namespace.rs        # Move, rename, overwrite, and subtree atomicity tests
+│           ├── native_client.rs    # SRP, OpenPGP, transfer, event recovery, and 3 #[ignore] live tests
 │           ├── reconciliation.rs   # Remote reconciliation, refresh, and offline recovery
-│           └── security.rs         # IPC peer UID, framing, cache eviction, and installer tests
+│           ├── security.rs         # IPC peer UID, framing, cache eviction, and vault tests
+│           └── test_ipc.rs         # Basic IPC ping/echo round-trip test
 ├── src/
-│   └── gui-cpp/                    # Native C++ Qt6 system tray application
+│   └── gui-cpp/                    # Native C++17 Qt6 desktop & system tray client
 │       ├── main.cpp                # GUI application entrypoint
+│       ├── MainWindow.hpp / .cpp   # Main status window and activity table view
+│       ├── ActivityTableModel.*    # Qt model backing transfer/sync activity history
+│       ├── SpinnerWidget.*         # Sync activity indicator widget
 │       ├── IpcClient.hpp / .cpp    # Asynchronous non-blocking Qt IPC client
-│       ├── TrayCoordinator.hpp/.cpp # System tray icon, notifications, menu actions, and status polling
-│       ├── PreferencesDialog.hpp/.cpp # Preferences, native/SSO login, error recovery, and cache controls
-│       ├── OnboardingDialog.hpp/.cpp  # First-run guided onboarding wizard
-│       └── QuotaWidget.hpp / .cpp     # Storage quota visual progress widget
+│       ├── TrayCoordinator.*       # Tray icon, notifications, menu actions, and gated polling
+│       ├── PreferencesDialog.*     # Login, conflict resolution, error recovery, mount, and cache controls
+│       ├── OnboardingDialog.*      # First-run guided onboarding wizard
+│       └── QuotaWidget.hpp / .cpp  # Storage quota progress widget
 └── tests/
-    ├── test_ipc_async.cpp             # Qt event-loop non-blocking IPC, notification, and UI tests
-    └── test_onboarding.cpp            # Qt guided onboarding wizard tests
+    ├── test_ipc_async.cpp          # Qt event-loop non-blocking IPC, notification, and UI tests
+    └── test_onboarding.cpp         # Qt guided onboarding wizard tests
 ```
 
 ---
 
 ## Prerequisites
 
-Ensure your Linux development environment has the following dependencies:
-
 - **C++17 Compiler:** GCC 10+ or Clang 11+
 - **CMake:** 3.22 or newer
 - **Qt6:** `Core`, `Gui`, `Widgets`, `Network`, and `Test`
 - **Rust & Cargo:** 1.70 or newer
 - **FUSE:** `fuse3` or `fuse` (`fusermount3` or `fusermount`)
-- **Desktop Environment:** Any standard X11 or Wayland desktop (GNOME, KDE Plasma, XFCE, etc.)
+- **Desktop Environment:** X11 or Wayland (KDE Plasma, GNOME with AppIndicator, XFCE, Sway, Hyprland, etc.)
 
-### Package Manager Installation
-
-On Debian / Ubuntu:
+### Debian / Ubuntu
 ```bash
 sudo apt update
 sudo apt install build-essential cmake qt6-base-dev qt6-base-dev-tools cargo rustc fuse3 libfuse3-dev
 ```
 
-On Fedora:
+### Fedora
 ```bash
 sudo dnf install gcc-c++ cmake qt6-qtbase-devel qt6-qtbase-gui cargo rust fuse3 fuse3-devel
 ```
 
-On Arch Linux:
+### Arch Linux
 ```bash
 sudo pacman -S base-devel cmake qt6-base cargo rust fuse3
 ```
@@ -127,131 +138,105 @@ sudo pacman -S base-devel cmake qt6-base cargo rust fuse3
 
 ## Building & Testing
 
-### 1. Configure and Build Native Client
 ```bash
-cmake -B build -DBUILD_TESTS=ON
-cmake --build build -j$(nproc)
-```
+# Configure and build daemon + Qt6 client
+cmake -S . -B build -DBUILD_TESTS=ON
+cmake --build build -j"$(nproc)"
 
-### 2. Run Authoritative Test Suites
-```bash
+# Run all authoritative headless test suites (Rust + Qt6)
 QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 ```
-CTest executes the three authoritative native test suites:
-1. `rust_backend_tests` (Rust unit and integration tests)
-2. `qt_ipc_async_tests` (Qt non-blocking IPC, login, notification, error recovery, and event loop tests)
-3. `qt_onboarding_tests` (Qt guided onboarding wizard tests)
 
-You can also run the Rust test suite directly:
+CTest executes three suites:
+1. `rust_backend_tests` - Rust unit and integration tests (`FakeRemoteDrive` + temp directories)
+2. `qt_ipc_async_tests` - Qt non-blocking IPC, notifications, error recovery, and UI tests
+3. `qt_onboarding_tests` - Qt guided onboarding wizard tests
+
+You can also run the Rust suite directly:
 ```bash
 cargo test --manifest-path crates/proton-drive-daemon/Cargo.toml --all-targets
 ```
 
+### Automated vs. Live Verification
+
+- **Automated CI (mocked):** Default suites validate filesystem, concurrency, SQLite recovery, IPC security, and protocol logic against `FakeRemoteDrive`. They never touch your personal files or Proton account.
+- **Live interoperability (manual, disposable account):** Three `#[ignore]` tests in `crates/proton-drive-daemon/tests/native_client.rs` verify real Browser SSO login, quota/listing, multi-block (`> 4 MiB`) transfer round-trips, FUSE write/upload, and event polling against Proton Drive servers. See [`docs/live-testing.md`](docs/live-testing.md) for instructions and the desktop smoke checklist.
+
 ---
-
-## Codex on GitHub
-
-Add an OpenAI API key as the repository Actions secret `OPENAI_API_KEY`
-under **Settings → Secrets and variables → Actions**. Once the workflow is on
-the default branch, maintainers with write access can use it from GitHub.
-
-| Where | Trigger | Result |
-| --- | --- | --- |
-| Issue | Comment `/codex triage` | Triage notes and a proposed next step on the issue |
-| Pull request | Comment `/codex review` | Review findings in a PR conversation comment |
-| GitHub Actions | A failed **Release Verification Gates** push run on the default branch | Diagnosis in the **Codex GitHub Assistant** run summary |
-| GitHub Actions | Run **Codex GitHub Assistant** from the default branch and provide a failed **Release Verification Gates** run ID | Diagnosis for the selected run, including PR CI runs |
-
-Codex reads selected issue text, PR patches, or failed-step logs through the
-OpenAI API. It reports findings with read-only access to repository contents.
 
 ## Installation & Packaging
 
-### Automated Installation Script
-Run `install.sh` to compile native binaries, install executables to `${HOME}/.local/bin`, install desktop entry and icons, and register the systemd user service:
+### Source Installer (`install.sh`)
+Compiles native binaries, installs executables to `~/.local/bin` (or `/usr/local/bin` as root), installs desktop entry and icons, and registers the systemd user unit:
 ```bash
 ./install.sh
 ```
 
-Supported options:
-- `--prefix <dir>`: Specify install prefix (defaults to `~/.local` for unprivileged user, `/usr/local` for root)
-- `--check`: Validate the Linux, FUSE, Rust, CMake, C++ compiler, and Qt6 prerequisites without writing files
-- `--update`: Rebuild native components, stop any running daemon via the installed launcher, replace binaries atomically, refresh caches, and restart the daemon if active
-- `DESTDIR=<dir>`: Support staged package installs (e.g. `DESTDIR=/tmp/pkg ./install.sh`); does not touch host desktop/session state
-- `--uninstall`: Remove only Neutron Drive artifacts under the selected prefix, disable its user-service/autostart entry, refresh caches, and preserve credentials, configuration, metadata, cache, and mount data
-- `--purge-data`: Separately delete local Neutron Drive configuration, credentials, metadata database, and cache after explicit confirmation (`PURGE` prompt or `--confirm-purge`); never implied by `--uninstall` and never deletes the mount folder or remote cloud files
+Supported flags:
+- `--prefix <dir>`: Install prefix (default `~/.local` for unprivileged user, `/usr/local` for root)
+- `--check`: Validate Linux, FUSE, Rust, CMake, C++ compiler, and Qt6 prerequisites without writing files
+- `--update`: Rebuild native components, stop the running daemon, replace binaries atomically, clear stale mounts/caches cleanly, and restart the daemon if active
+- `DESTDIR=<dir>`: Staged package installs without touching host desktop/session state
+- `--uninstall`: Remove Neutron Drive binaries/assets under the prefix while preserving config, credentials, metadata, cache, and mount data
+- `--purge-data`: Delete local config, credentials, metadata DB, and cache after explicit confirmation (`PURGE` prompt or `--confirm-purge`); never implied by `--uninstall` and never deletes the mount folder or cloud files
 
 ### Package-Manager Removal
-`install.sh --uninstall` is for source-checkout installs only — do **not** run it against a package-manager install. Remove distribution packages with your package manager:
+`install.sh --uninstall` is for source-checkout installs only. Remove distribution packages with your package manager:
 - **Debian / Ubuntu (`.deb`):** `sudo apt remove neutron-drive`
 - **Fedora / RHEL (`.rpm`):** `sudo dnf remove neutron-drive`
 - **Arch Linux:** `sudo pacman -R neutron-drive`
 
-### CMake Install & Distribution Packages
+### Distribution Packages & Desktop Integration
 ```bash
 cmake --install build --prefix ~/.local
-```
-Generate `.deb`, `.rpm`, or `.tar.gz` packages with CPack:
-```bash
 cpack --config build/CPackConfig.cmake -G DEB -B build/packages
 cpack --config build/CPackConfig.cmake -G RPM -B build/packages
+cpack --config build/CPackConfig.cmake -G TGZ -B build/packages
 ```
-Arch Linux users can build directly using [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD). See [`docs/packaging-and-desktop.md`](docs/packaging-and-desktop.md) for Fedora COPR/RPM (`packaging/rpm/neutron-drive.spec`), Flatpak, and Dolphin/Nautilus context-menu integration.
+See [`docs/packaging-and-desktop.md`](docs/packaging-and-desktop.md) for Arch `PKGBUILD`, Fedora RPM/COPR, experimental Flatpak caveats, Wayland tray/Secret Service notes, and KDE Dolphin / GNOME Nautilus offline-pinning actions.
 
 ---
 
-## Usage Guide
+## Usage
 
-The unified `neutron-drive` launcher orchestrates daemon, GUI, and CLI management.
+The unified `neutron-drive` launcher manages the daemon, GUI, and CLI.
 
 ### 1. Authenticate
-Sign in to Proton in your browser:
-
 ```bash
 neutron-drive login
 ```
+Opens Proton sign-in in your browser. Passwords are never stored; session secrets are kept in Linux Secret Service (`org.freedesktop.secrets`) or encrypted local `SessionVault` fallback (`0600`).
 
-Enter your Proton credentials on the Proton sign-in page. Neutron Drive stores session secrets through Linux Secret Service or encrypted `SessionVault` storage.
-
-### 2. Launch the System Tray GUI
-Start the desktop system tray application and background daemon:
+### 2. Launch the Desktop Client & Tray
 ```bash
 neutron-drive gui
 ```
-The tray icon appears in your system tray with:
-- Live storage quota bar (`X GB of Y GB used`)
-- Desktop notifications (`QSystemTrayIcon::showMessage`) for sync/upload errors and session expiration
-- Direct folder shortcut to open `~/NeutronDrive` in your default file manager
-- Refresh metadata resync trigger
-- Pause / Resume syncing toggles
-- Preferences dialog (browser sign-in, error retry/clear recovery, auto-mount on start, start-at-login, custom mount point, cache clearing)
+Provides live status badges (*Synced*, *Syncing*, *Paused*, *Offline*, *Error*), storage quota bar, transfer activity window, desktop error/auth notifications, conflict resolution, offline pinning/cache controls, and a direct shortcut to `~/NeutronDrive`.
 
-### 3. Command-Line Operations
-For terminal workflows and headless servers:
+### 3. CLI Reference
 
 | Command | Action |
 |---|---|
-| `neutron-drive start` | Start the background daemon process |
-| `neutron-drive stop` | Cleanly unmount and stop the running daemon |
-| `neutron-drive status` | Display status (use `--json` for structured output) |
+| `neutron-drive start` | Start the background daemon |
+| `neutron-drive stop` | Cleanly unmount and stop the daemon |
+| `neutron-drive status [--json]` | Show daemon, auth, sync, and quota status |
 | `neutron-drive mount [path]` | Mount the virtual drive (default: `~/NeutronDrive`) |
 | `neutron-drive unmount` | Cleanly unmount the virtual drive |
 | `neutron-drive refresh` | Force a metadata resync with cloud |
-| `neutron-drive pause` | Temporarily pause background uploads |
+| `neutron-drive pause` | Pause background uploads |
 | `neutron-drive resume` | Resume background uploads |
 | `neutron-drive retry-errors` | Re-queue failed sync uploads for retry |
-| `neutron-drive clear-errors` | Safely clear stale sync error diagnostics |
-| `neutron-drive clear-cache` | Safely evict clean downloaded blocks (respecting pinned items) |
+| `neutron-drive clear-errors` | Clear stale sync error diagnostics |
+| `neutron-drive clear-cache` | Evict clean downloaded blocks (respects pinned items) |
 | `neutron-drive pin <path>` | Pin a file or folder for offline access |
-| `neutron-drive unpin <path>` | Unpin a file or folder so it can be evicted from cache |
-| `neutron-drive pinned` | List files and folders pinned for offline access |
+| `neutron-drive unpin <path>` | Unpin a file or folder so it can be evicted |
+| `neutron-drive pinned` | List pinned files and folders |
 | `neutron-drive resolve-conflict <path> [--strategy ...]` | Resolve a sync error (`keep-local`, `keep-remote`, `keep-both`) |
 | `neutron-drive restore-trash <link_id>` | Restore a trashed file or folder in Proton Drive |
-| `neutron-drive update` | Run full native build & install update (`install.sh --update`) |
+| `neutron-drive update` | Run full native rebuild and update (`install.sh --update`) |
 | `neutron-drive logout` | Sign out and clear stored credentials |
 
-### 4. Background Systemd Service
-To keep Neutron Drive running in the background across user login sessions:
+### 4. Background Systemd User Service
 ```bash
 systemctl --user enable --now neutron-drive.service
 ```
@@ -260,38 +245,23 @@ systemctl --user enable --now neutron-drive.service
 
 ## Data Safety & Security Guarantees
 
-### 1. Private Permissions by Default
-- The FUSE mount directory and metadata directory are created with mode `0700` (owner-only).
-- Files created in the virtual drive have permissions `0600`.
-- The Unix domain socket (`$XDG_RUNTIME_DIR/neutron-drive.sock`, or `~/.local/share/neutron-drive/daemon.sock` fallback) is created with mode `0600`. The daemon uses Linux socket peer credentials (`SO_PEERCRED`) to immediately reject any connection from a foreign UID before parsing requests.
-
-### 2. Open-Writer and In-Flight Protection
-- The daemon tracks all open file handles and in-flight transfers in a thread-safe `ActivityRegistry`.
-- Files with open writable handles or actively hydrating/uploading blocks are strictly excluded from upload synchronization and cache eviction until closed and released.
-- Concurrent writes to different offsets honor POSIX semantics without clobbering each other.
-
-### 3. Durability & Crash Recovery
-- Content modifications persist dirty intent to the metadata database before file mutation.
-- `fsync` and `flush` invoke real filesystem synchronization and SQLite WAL checkpoints, propagating durability errors to applications.
-- In the event of a system crash or power interruption during an upload, unacknowledged writes are restored to `modified` status on the next daemon launch, retaining their cache ID and generation for safe retry.
-
-### 4. Recoverable Namespace Operations
-- Renaming onto an existing file performs POSIX atomic overwrite validation (`ENOTDIR`/`EISDIR`/`ENOTEMPTY`/`EBUSY`) and trashes the replaced target before moving the source.
-- Cross-parent move and rename (`/a/old -> /b/new`) sequences the remote rename and move via a non-colliding intermediate path with best-effort rollback if step 2 fails (returning `EEXIST` if both intermediate paths are occupied).
-- Subtree moves in the metadata database execute within atomic SQLite transactions with automatic rollback on error.
-
-### 5. Native Cryptography & Security Guarantees
-- The Rust daemon handles the browser sign-in session, OpenPGP key unlocking, and block encryption/decryption with `pgp` and `ring`/`sha2`.
-- HTTP requests identify as `external-drive-neutron_drive@1.0.3-alpha+linux` (`x-pm-appversion`) with exponential backoff on `429` rate limits and transient `5xx` responses, following the [`ProtonDriveApps/sdk`](https://github.com/ProtonDriveApps/sdk) usage guidelines.
-- See [`docs/third-party-artifacts.md`](docs/third-party-artifacts.md) for dependency provenance, SDK compliance, and upstream cryptographic model migration tracking (late 2026 / early 2027).
-
-### 6. Validation Disclaimer
-Unit and integration test suites execute against isolated mock doubles (`FakeRemoteDrive`) with temporary paths. Passing local tests does not establish live Proton server synchronization, live encryption, or kernel filesystem correctness. Live validation requires an isolated Proton account and disposable test data.
+- **Private Permissions:** Mount and metadata directories use mode `0700`; cached/virtual files and IPC sockets use mode `0600`.
+- **Authenticated Local IPC:** `$XDG_RUNTIME_DIR/neutron-drive.sock` (fallback `~/.local/share/neutron-drive/daemon.sock`) verifies caller UID via `SO_PEERCRED` before parsing bounded 64 KB frames.
+- **Open-Writer & In-Flight Safety:** `ActivityRegistry` blocks background upload and cache eviction for any file with an open writable handle or active transfer. Multi-handle writes use positional offsets without clobbering.
+- **Durability & Crash Recovery:** Dirty intent is committed to SQLite WAL before mutating file contents; `fsync`/`flush` surface real sync failures; interrupted `syncing` rows revert to `modified` on restart with their stable `cache_id` preserved.
+- **Recoverable Namespace Operations:** Atomic overwrite validation (`ENOTDIR`/`EISDIR`/`ENOTEMPTY`/`EBUSY`), atomic SQLite subtree transactions, and native cross-parent move+rename via Proton Drive's `move-multiple` endpoint.
+- **SDK Compliance & Upstream Crypto Migration:** Sends `external-drive-neutron_drive@0.1.0-alpha+linux` on API requests (with `cli-drive@0.9.0` scoped solely to `/auth/v4/sessions/forks*` SSO initiation/polling) and enforces per-family exponential backoff. Proton has announced an upcoming cryptographic model migration (targeted late 2026 / early 2027); see [`docs/third-party-artifacts.md`](docs/third-party-artifacts.md) for current v1 compatibility tracking and the full dependency provenance audit.
 
 ---
 
+## Contributing & Security
+
+- Development workflow and verification gates: [`CONTRIBUTING.md`](CONTRIBUTING.md)
+- Private vulnerability reporting: [`SECURITY.md`](SECURITY.md)
+- Release history: [`CHANGELOG.md`](CHANGELOG.md)
+
 ## Disclaimer & License
 
-This is an independent community open-source project and is not officially affiliated with, endorsed by, or operated by Proton AG. Proton Drive is a registered trademark of Proton AG.
+Neutron Drive is an independent community open-source project and is not officially affiliated with, endorsed by, or operated by Proton AG. Proton Drive is a registered trademark of Proton AG.
 
-Licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE) for details.
+Licensed under the **GNU General Public License v3.0 or later (GPL-3.0-or-later)**. See [`LICENSE`](LICENSE) for details.
