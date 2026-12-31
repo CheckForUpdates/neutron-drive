@@ -14,11 +14,11 @@ See [`README.md`](README.md) for distribution-specific package installation comm
 
 ## Repository Layout
 
-- `crates/proton-drive-daemon/` — Authoritative pure-Rust FUSE daemon, SQLite metadata store, sync engine, IPC server, and Proton Drive protocol/crypto stack (`src/native/`).
-- `src/gui-cpp/` — C++17 Qt6 system tray client (`IpcClient`, `TrayCoordinator`, `PreferencesDialog`, `OnboardingDialog`, `QuotaWidget`).
-- `tests/test_ipc_async.cpp`, `tests/test_onboarding.cpp` — Qt6 asynchronous IPC, UI event-loop, and guided onboarding test suites.
-- `bin/neutron-drive`, `install.sh`, `desktop/`, `packaging/` — Unified launcher, installer, systemd user unit, and distribution packaging recipes.
-- `docs/` — Technical reference documentation (`data-safety-fixes.md`, `third-party-artifacts.md`).
+- `crates/proton-drive-daemon/` - Authoritative pure-Rust FUSE daemon, SQLite metadata store, sync engine, IPC server, and Proton Drive protocol/crypto stack (`src/native/`).
+- `src/gui-cpp/` - C++17 Qt6 desktop client and system tray (`MainWindow`, `ActivityTableModel`, `SpinnerWidget`, `IpcClient`, `TrayCoordinator`, `PreferencesDialog`, `OnboardingDialog`, `QuotaWidget`).
+- `tests/test_ipc_async.cpp`, `tests/test_onboarding.cpp` - Qt6 asynchronous IPC, UI event-loop, and guided onboarding test suites.
+- `bin/neutron-drive`, `install.sh`, `desktop/`, `packaging/` - Unified launcher, installer, systemd user unit, and distribution packaging recipes.
+- `docs/` - Technical reference documentation (`data-safety-fixes.md`, `third-party-artifacts.md`).
 
 ## Verification Gates
 
