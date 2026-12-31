@@ -2,7 +2,7 @@
 
 All notable changes to Neutron Drive are documented in this file.
 
-## [1.0.3] - Unreleased (Pre-Release Community Preparation)
+## [0.1.0] - Unreleased (Pre-Release Community Preparation)
 
 ### Added
 - **Pure-Rust Native Daemon (`crates/proton-drive-daemon`):**
@@ -17,7 +17,7 @@ All notable changes to Neutron Drive are documented in this file.
 - **Native Qt6 System Tray (`src/gui-cpp/`):**
   - Asynchronous, non-blocking `IpcClient` and `TrayCoordinator` with gated status polling, quota bar (`QuotaWidget`), desktop error/auth notifications, and `PreferencesDialog` (native/browser login, error retry/clear recovery, mount point, cache policy).
 - **Branding, SDK Compliance & Packaging:**
-  - Independent **Neutron Drive** branding, original SVG/PNG icon set (`assets/icons/`), third-party credential handling disclosures in CLI and Qt login prompts, and `external-drive-neutron_drive@1.0.3-alpha+linux` client identification (`x-pm-appversion`).
+  - Independent **Neutron Drive** branding, original SVG/PNG icon set (`assets/icons/`), third-party credential handling disclosures in CLI and Qt login prompts, and `external-drive-neutron_drive@0.1.0-alpha+linux` client identification (`x-pm-appversion`).
   - Unified `neutron-drive` launcher, `install.sh` (`--prefix`, `--update`, `DESTDIR`, `--uninstall`), systemd user unit, desktop entry, CPack `.deb`/`.rpm`/`.tar.gz` targets, Arch `PKGBUILD`, and GitHub Actions CI workflow.
 - **Offline Pinning (`metadata_db.rs`, `fuse_fs.rs`, `daemon.rs`, `main.rs`, `PreferencesDialog.cpp`):**
   - Schema v3 migration adding `pinned` tracking for files and folders, protecting pinned items (and descendants of pinned folders) from both `clear-cache` and policy-based TTL/max-size eviction.
@@ -31,7 +31,7 @@ All notable changes to Neutron Drive are documented in this file.
 ### Changed
 - Retired the legacy external Node/JS CLI bridge (`bin/proton-drive`) and Python prototype; legacy `"backend": "cli"` configs automatically migrate to `"native"`.
 - Synchronized `SyncEngine` startup/pause handoff (`wait_until_idle` and pause-aware status/upload guards) so pausing while a background poll is in flight stops pending uploads cleanly and preserves `paused` state.
-- Scoped `x-pm-appversion: cli-drive@0.9.0` to `/auth/v4/sessions/forks*` Browser SSO initiation/polling requests and URL-encoded fork selectors (`auth.rs`, `http.rs`), resolving live `422 Invalid selector` poll rejections while keeping `external-drive-neutron_drive@3.0.3-alpha+linux` on all other API requests; verified all three live `native_client` interoperability tests against a disposable Proton Drive account.
+- Scoped `x-pm-appversion: cli-drive@0.9.0` to `/auth/v4/sessions/forks*` Browser SSO initiation/polling requests and URL-encoded fork selectors (`auth.rs`, `http.rs`), resolving live `422 Invalid selector` poll rejections while keeping `external-drive-neutron_drive@0.1.0-alpha+linux` on all other API requests; verified all three live `native_client` interoperability tests against a disposable Proton Drive account.
 - Added atomic cross-parent move + rename (`RemoteDrive::move_and_rename` via Proton Drive's `move-multiple` endpoint in `native/mod.rs` and `fuse_fs.rs`), eliminating intermediate-path `EEXIST` collisions and partial-failure rollback windows on the native backend.
 
 ### Known Limitations
