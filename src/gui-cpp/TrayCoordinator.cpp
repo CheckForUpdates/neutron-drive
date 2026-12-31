@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QDir>
 #include <QPointer>
+#include <QProcess>
 #include <QCoreApplication>
 #include <QStandardPaths>
 #include <QFile>
@@ -95,6 +96,35 @@ QPixmap loadAppPixmap(int size = 32) {
     p.end();
 
     return fallback;
+}
+
+void openLocalFolder(const QString &folderPath) {
+#ifdef Q_OS_LINUX
+    QString defaultDesktopFile;
+    QProcess queryProc;
+    queryProc.start(
+        QStringLiteral("xdg-mime"),
+        {QStringLiteral("query"), QStringLiteral("default"), QStringLiteral("inode/directory")}
+    );
+    if (queryProc.waitForFinished(1000)
+        && queryProc.exitStatus() == QProcess::NormalExit
+        && queryProc.exitCode() == 0) {
+        defaultDesktopFile = QString::fromUtf8(queryProc.readAllStandardOutput()).trimmed();
+    }
+    if (defaultDesktopFile.isEmpty()
+        && qEnvironmentVariable("XDG_CURRENT_DESKTOP").contains(QStringLiteral("KDE"), Qt::CaseInsensitive)) {
+        defaultDesktopFile = QStringLiteral("org.kde.dolphin.desktop");
+    }
+
+    const QString dolphinExecutable = QStandardPaths::findExecutable(QStringLiteral("dolphin"));
+    const auto cmd = TrayCoordinator::buildNewWindowFileManagerCommand(
+        defaultDesktopFile, dolphinExecutable, folderPath
+    );
+    if (cmd && QProcess::startDetached(cmd->program, cmd->arguments)) {
+        return;
+    }
+#endif
+    QDesktopServices::openUrl(QUrl::fromLocalFile(folderPath));
 }
 
 } // namespace
@@ -378,9 +408,33 @@ void TrayCoordinator::pollStatus() {
     });
 }
 
+void TrayCoordinator::setFolderOpener(std::function<void(const QString &)> opener) {
+    m_folderOpener = std::move(opener);
+}
+
+std::optional<TrayCoordinator::FolderOpenCommand> TrayCoordinator::buildNewWindowFileManagerCommand(
+    const QString &defaultDesktopFile,
+    const QString &dolphinExecutable,
+    const QString &folderPath
+) {
+    if (defaultDesktopFile.trimmed().compare(QStringLiteral("org.kde.dolphin.desktop"), Qt::CaseInsensitive) == 0
+        && !dolphinExecutable.isEmpty()
+        && !folderPath.isEmpty()) {
+        return FolderOpenCommand{
+            dolphinExecutable,
+            {QStringLiteral("--new-window"), QUrl::fromLocalFile(folderPath).toString()}
+        };
+    }
+    return std::nullopt;
+}
+
 void TrayCoordinator::onOpenFolder() {
     m_openFolderTimer.stop();
-    QDesktopServices::openUrl(QUrl::fromLocalFile(m_mountPoint));
+    if (m_folderOpener) {
+        m_folderOpener(m_mountPoint);
+        return;
+    }
+    openLocalFolder(m_mountPoint);
 }
 
 void TrayCoordinator::onTogglePause() {

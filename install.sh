@@ -18,8 +18,9 @@ Usage: $0 [OPTIONS]
 Options:
   --prefix <dir>   Installation prefix (default: ~/.local or /usr/local for root)
   --check          Validate Linux/FUSE/build/runtime prerequisites without writing files
-  --update         Rebuild native binaries, stop running daemon via installed launcher,
-                   replace binaries atomically, refresh caches, and restart daemon if active
+  --update         Rebuild native binaries, stop running daemon/GUI, clear clean cache
+                   and stale FUSE mounts, replace binaries atomically, refresh caches,
+                   and restart active services
   --uninstall      Remove only Neutron Drive prefix-owned files and disable user-service/
                    autostart entries while preserving config, credentials, metadata, and cache
   --purge-data     Separately remove local config, credentials, metadata, and cache after
@@ -190,6 +191,102 @@ stop_daemon_via_launcher() {
     if [ -n "$launcher" ]; then
         "$launcher" stop >/dev/null 2>&1 || true
     fi
+}
+
+resolve_mount_dir() {
+    local cfg_file="${CONFIG_DIR}/config.json"
+    local configured=""
+    if [ -f "$cfg_file" ]; then
+        configured="$(sed -n 's/.*"mount_point"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$cfg_file" | head -n 1 || true)"
+        case "$configured" in
+            "~/"*)
+                configured="${HOME}/${configured#\~/}"
+                ;;
+            "~")
+                configured="${HOME}"
+                ;;
+        esac
+    fi
+    if [ -n "$configured" ]; then
+        printf '%s\n' "$configured"
+    else
+        printf '%s\n' "$MOUNT_DIR"
+    fi
+}
+
+cleanup_stale_mount() {
+    local mount_path="${1:-$(resolve_mount_dir)}"
+    local proc_mounts="${NEUTRON_DRIVE_PROC_MOUNTS:-/proc/mounts}"
+    if [ -z "$mount_path" ] || [ "$mount_path" = "/" ] || [ ! -r "$proc_mounts" ]; then
+        return 0
+    fi
+
+    local normalized_mount="${mount_path%/}"
+    local found_fuse=0
+    while read -r _dev mnt fstype _rest; do
+        local decoded_mnt="${mnt//\\040/ }"
+        decoded_mnt="${decoded_mnt%/}"
+        if [ "$decoded_mnt" = "$normalized_mount" ] && [[ "$fstype" == fuse* ]]; then
+            found_fuse=1
+            break
+        fi
+    done < "$proc_mounts"
+
+    if [ "$found_fuse" -ne 1 ]; then
+        return 0
+    fi
+
+    echo "Clearing stale FUSE mount at ${mount_path}..."
+    if command -v fusermount3 >/dev/null 2>&1; then
+        if fusermount3 -uz "$mount_path" >/dev/null 2>&1; then
+            return 0
+        fi
+    fi
+    if command -v fusermount >/dev/null 2>&1; then
+        if fusermount -uz "$mount_path" >/dev/null 2>&1; then
+            return 0
+        fi
+    fi
+    if command -v umount >/dev/null 2>&1; then
+        if umount -l "$mount_path" >/dev/null 2>&1; then
+            return 0
+        fi
+    fi
+    echo "Warning: failed to detach FUSE mount at ${mount_path}; you may need to run 'fusermount3 -uz \"${mount_path}\"'." >&2
+    return 0
+}
+
+clear_thumbnail_cache() {
+    if [ -z "$CACHE_DIR" ] || [ "$CACHE_DIR" = "/" ]; then
+        return 0
+    fi
+    local thumb_dir="${CACHE_DIR}/thumbnails"
+    if [ -d "$thumb_dir" ] && [ ! -L "$thumb_dir" ]; then
+        rm -rf -- "${thumb_dir}"/* "${thumb_dir}"/.[!.]* "${thumb_dir}"/..?* 2>/dev/null || true
+    fi
+}
+
+find_running_gui_pids() {
+    local target_exe="${BIN_DIR}/neutron-drive-gui"
+    if command -v readlink >/dev/null 2>&1; then
+        target_exe="$(readlink -f "$target_exe" 2>/dev/null || printf '%s' "$target_exe")"
+    fi
+    local my_uid
+    my_uid="$(id -u)"
+    local pid_dir pid proc_uid exe_path
+    for pid_dir in /proc/[0-9]*; do
+        [ -d "$pid_dir" ] || continue
+        [ -r "$pid_dir/status" ] || continue
+        proc_uid="$(sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' "$pid_dir/status" 2>/dev/null | head -n 1 || true)"
+        [ "$proc_uid" = "$my_uid" ] || continue
+        [ -L "$pid_dir/exe" ] || continue
+        exe_path="$(readlink "$pid_dir/exe" 2>/dev/null || true)"
+        exe_path="${exe_path% (deleted)}"
+        if [ "$exe_path" = "$target_exe" ]; then
+            pid="${pid_dir##*/}"
+            printf '%s\n' "$pid"
+        fi
+    done
 }
 
 if [ "$CHECK_ONLY" -eq 1 ]; then
@@ -388,7 +485,9 @@ if [ "$UPDATE_MODE" -eq 1 ] || [ ! -f "$GUI_SRC_BIN" ]; then
     fi
 fi
 
+WAS_SYSTEMD_DAEMON_ACTIVE=0
 WAS_DAEMON_RUNNING=0
+WAS_GUI_RUNNING=0
 if [ "$UPDATE_MODE" -eq 1 ] && [ -z "$DESTDIR_VAL" ]; then
     INSTALLED_LAUNCHER=""
     if [ -x "$BIN_DIR/neutron-drive" ]; then
@@ -397,13 +496,49 @@ if [ "$UPDATE_MODE" -eq 1 ] && [ -z "$DESTDIR_VAL" ]; then
         INSTALLED_LAUNCHER="$BIN_DIR/neutron-drive-daemon"
     fi
 
-    if [ -n "$INSTALLED_LAUNCHER" ]; then
+    if command -v systemctl >/dev/null 2>&1 \
+        && [ "$(systemctl --user is-active neutron-drive.service 2>/dev/null || true)" = "active" ]; then
+        WAS_SYSTEMD_DAEMON_ACTIVE=1
+    elif [ -n "$INSTALLED_LAUNCHER" ]; then
         if "$INSTALLED_LAUNCHER" status --json 2>/dev/null | grep -q '"status"[[:space:]]*:[[:space:]]*"ok"'; then
-            echo "Stopping running Neutron Drive daemon before update via ${INSTALLED_LAUNCHER}..."
-            "$INSTALLED_LAUNCHER" stop >/dev/null 2>&1 || true
             WAS_DAEMON_RUNNING=1
         fi
     fi
+
+    if [ "$WAS_SYSTEMD_DAEMON_ACTIVE" -eq 1 ] || [ "$WAS_DAEMON_RUNNING" -eq 1 ]; then
+        if [ -n "$INSTALLED_LAUNCHER" ]; then
+            "$INSTALLED_LAUNCHER" clear-cache >/dev/null 2>&1 || true
+        fi
+    fi
+
+    if [ "$WAS_SYSTEMD_DAEMON_ACTIVE" -eq 1 ]; then
+        echo "Stopping Neutron Drive systemd user service before update..."
+        systemctl --user stop neutron-drive.service >/dev/null 2>&1 || true
+        if [ -n "$INSTALLED_LAUNCHER" ]; then
+            "$INSTALLED_LAUNCHER" stop >/dev/null 2>&1 || true
+        fi
+    elif [ "$WAS_DAEMON_RUNNING" -eq 1 ]; then
+        echo "Stopping running Neutron Drive daemon before update via ${INSTALLED_LAUNCHER}..."
+        "$INSTALLED_LAUNCHER" stop >/dev/null 2>&1 || true
+    fi
+
+    GUI_PIDS="$(find_running_gui_pids || true)"
+    if [ -n "$GUI_PIDS" ]; then
+        WAS_GUI_RUNNING=1
+        echo "Stopping running Neutron Drive GUI before update..."
+        # shellcheck disable=SC2086
+        kill $GUI_PIDS 2>/dev/null || true
+        for _attempt in $(seq 1 15); do
+            STILL_RUNNING="$(find_running_gui_pids || true)"
+            if [ -z "$STILL_RUNNING" ]; then
+                break
+            fi
+            sleep 0.2
+        done
+    fi
+
+    cleanup_stale_mount "$(resolve_mount_dir)"
+    clear_thumbnail_cache
 fi
 
 echo "Installing Neutron Drive to ${TARGET_PREFIX}..."
@@ -449,10 +584,17 @@ echo "  ✓ Systemd user service installed to $SYSTEMD_USER_DIR"
 refresh_desktop_caches
 reload_systemd_user
 
-# 6. Restart daemon if it was stopped for --update
-if [ "$WAS_DAEMON_RUNNING" -eq 1 ]; then
+# 6. Restart daemon and GUI if they were running before --update
+if [ "$WAS_SYSTEMD_DAEMON_ACTIVE" -eq 1 ]; then
+    echo "Restarting Neutron Drive systemd user service..."
+    systemctl --user start neutron-drive.service
+elif [ "$WAS_DAEMON_RUNNING" -eq 1 ]; then
     echo "Restarting Neutron Drive daemon..."
     "$BIN_DIR/neutron-drive" start
+fi
+if [ "$WAS_GUI_RUNNING" -eq 1 ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
+    echo "Restarting Neutron Drive GUI..."
+    nohup "$BIN_DIR/neutron-drive-gui" >/dev/null 2>&1 </dev/null &
 fi
 
 echo ""

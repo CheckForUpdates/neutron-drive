@@ -7,7 +7,6 @@
 #include <QTimer>
 #include <QApplication>
 #include <QThread>
-#include <QDesktopServices>
 #include <QFormLayout>
 #include <QLocale>
 #include <QScopeGuard>
@@ -17,15 +16,6 @@
 #include "src/gui-cpp/MainWindow.hpp"
 #include "src/gui-cpp/PreferencesDialog.hpp"
 #include "src/gui-cpp/TrayCoordinator.hpp"
-
-class OpenedUrlCapture : public QObject {
-    Q_OBJECT
-public:
-    QList<QUrl> urls;
-
-public slots:
-    void capture(const QUrl &url) { urls.append(url); }
-};
 
 class TestIpcAsync : public QObject {
     Q_OBJECT
@@ -592,19 +582,42 @@ void TestIpcAsync::testTrayMenuAndFolderActivation() {
         QVERIFY(action->isSeparator() || !action->text().isEmpty());
     }
 
-    OpenedUrlCapture opened;
-    QDesktopServices::setUrlHandler("file", &opened, "capture");
-    const auto clearHandler = qScopeGuard([] { QDesktopServices::unsetUrlHandler("file"); });
+    QStringList openedPaths;
+    tray.setFolderOpener([&](const QString &path) { openedPaths.append(path); });
+
     icon->activated(QSystemTrayIcon::Context);
-    QVERIFY(opened.urls.isEmpty());
+    QVERIFY(openedPaths.isEmpty());
     icon->activated(QSystemTrayIcon::Trigger);
-    QTRY_COMPARE(opened.urls.size(), 1);
-    QCOMPARE(opened.urls.first(), QUrl::fromLocalFile(mountPoint));
+    QTRY_COMPARE(openedPaths.size(), 1);
+    QCOMPARE(openedPaths.first(), mountPoint);
 
     icon->activated(QSystemTrayIcon::Trigger);
     icon->activated(QSystemTrayIcon::DoubleClick);
-    QTRY_COMPARE(opened.urls.size(), 2);
-    QCOMPARE(opened.urls.last(), QUrl::fromLocalFile(mountPoint));
+    QTRY_COMPARE(openedPaths.size(), 2);
+    QCOMPARE(openedPaths.last(), mountPoint);
+
+    const auto dolphinCmd = TrayCoordinator::buildNewWindowFileManagerCommand(
+        QStringLiteral("org.kde.dolphin.desktop"),
+        QStringLiteral("/usr/bin/dolphin"),
+        mountPoint
+    );
+    QVERIFY(dolphinCmd.has_value());
+    QCOMPARE(dolphinCmd->program, QStringLiteral("/usr/bin/dolphin"));
+    QCOMPARE(
+        dolphinCmd->arguments,
+        (QStringList{QStringLiteral("--new-window"), QUrl::fromLocalFile(mountPoint).toString()})
+    );
+
+    QVERIFY(!TrayCoordinator::buildNewWindowFileManagerCommand(
+        QStringLiteral("org.gnome.Nautilus.desktop"),
+        QStringLiteral("/usr/bin/dolphin"),
+        mountPoint
+    ).has_value());
+    QVERIFY(!TrayCoordinator::buildNewWindowFileManagerCommand(
+        QStringLiteral("org.kde.dolphin.desktop"),
+        QString(),
+        mountPoint
+    ).has_value());
 }
 
 void TestIpcAsync::testPreferencesErrorRecoveryRetryAndClear() {
