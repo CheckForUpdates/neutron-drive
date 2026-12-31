@@ -57,3 +57,30 @@ All contributions touching the Rust daemon or C++/Qt6 frontend must pass the rel
 - Never allow background uploads or cache eviction to touch files with open writable handles (`ActivityRegistry`) or stale generations.
 - Execute SQLite schema migrations and subtree namespace updates inside explicit transactions so failures roll back cleanly.
 - Document known filesystem/sync trade-offs accurately in `docs/data-safety-fixes.md` and `CHANGELOG.md` if behavior changes.
+
+## AI-Assisted and AI-Authored Contributions
+
+Contributions written with the help of an AI tool, or by an AI agent acting on behalf of a person, are welcome on the same terms as any other. What we review is the change, not who or what typed it. Three expectations apply:
+
+- **Disclose it.** If an AI tool or agent wrote the PR or is responding in a thread, say so in the PR description or at the top of the comment (for example, "written with X" or "this comment was drafted with an AI assistant on behalf of Y"). Disclosure is never held against a contribution; omitting it is.
+- **A person is accountable.** The [DCO certification](#license-and-sign-off-dco) can only be made by a person. The human behind the account certifies the contribution, answers review questions, and remains responsible if something goes wrong. An agent may help with the work; it cannot carry the responsibility.
+- **The bar does not move.** Every claim in a PR must be verifiable by a reviewer: the failing test, the command that was run, the environment, and the actual output. "The model says it works" is not evidence, and a confident summary does not replace a test that fails without the fix. Per [Mock vs. Live Test Boundaries](#mock-vs-live-test-boundaries), mocked `FakeRemoteDrive` tests do not prove live Proton server compatibility, SRP-6a/OpenPGP flows, or kernel FUSE mount durability.
+
+Two practical notes:
+
+- `Co-authored-by:` trailers naming a tool are fine. Links to private chat or agent sessions are not - they are inaccessible to reviewers and do not belong in permanent history.
+- High-volume, low-effort submissions (near-identical PRs, unrun changes, or replies that do not engage with review feedback) will be closed regardless of how they were produced.
+
+### Who Speaks for the Project
+
+Only the maintainer account ([@CheckForUpdates](https://github.com/CheckForUpdates)) speaks for this project. Reviews, approvals, or statements about project decisions from any other account represent that person's opinion - helpful community reviews are welcome, and that is what they are.
+
+Impersonating a maintainer is not acceptable, whether by a person or an agent: do not present yourself as part of the maintainer team, post approvals styled as official project decisions, or tell other contributors what the project has decided.
+
+## License and Sign-Off (DCO)
+
+All contributions are licensed under the project's **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** (inbound = outbound); see [`LICENSE`](LICENSE).
+
+To certify your right to submit each contribution, pull requests must confirm the [Developer Certificate of Origin 1.1](https://developercertificate.org/) using the checkbox in [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md). Commit-level `Signed-off-by:` trailers are not required; the PR checkbox is the certification mechanism. By checking that box, you certify all four clauses of [DCO 1.1](https://developercertificate.org/) in full for the changes submitted in the PR.
+
+(Independently of the DCO, submitting a contribution to this repository on GitHub is also subject to GitHub's Terms of Service inbound = outbound provision, under which contributions are licensed under this repository's `GPL-3.0-or-later` license.)
