@@ -1,7 +1,10 @@
 #pragma once
 
+#include <functional>
+#include <optional>
 #include <QObject>
 #include <QSettings>
+#include <QStringList>
 #include <QSystemTrayIcon>
 #include <QMenu>
 #include <QTimer>
@@ -21,8 +24,19 @@ public:
     );
     ~TrayCoordinator() override;
 
+    struct FolderOpenCommand {
+        QString program;
+        QStringList arguments;
+    };
+
     void start(bool trayAvailable);
     void initTray();
+    void setFolderOpener(std::function<void(const QString &)> opener);
+    static std::optional<FolderOpenCommand> buildNewWindowFileManagerCommand(
+        const QString &defaultDesktopFile,
+        const QString &dolphinExecutable,
+        const QString &folderPath
+    );
 
     MainWindow *mainWindow();
     PreferencesDialog *preferencesDialog();
@@ -63,6 +77,7 @@ private:
     QMenu *m_menu;
     QTimer *m_timer;
     QTimer m_openFolderTimer;
+    std::function<void(const QString &)> m_folderOpener;
 
     QAction *m_quotaAction;
     QAction *m_actOpenApp;

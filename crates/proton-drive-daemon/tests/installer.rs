@@ -299,6 +299,10 @@ fn test_install_sh_update_stops_and_restarts_daemon_via_installed_launcher_and_r
 
     let log = fs::read_to_string(&log_file).unwrap();
     let lines: Vec<&str> = log.lines().collect();
+    let clear_cache_idx = lines
+        .iter()
+        .position(|l| *l == "launcher-v1 clear-cache")
+        .expect("update must evict clean cache via installed launcher before stopping");
     let stop_idx = lines
         .iter()
         .position(|l| *l == "launcher-v1 stop")
@@ -307,6 +311,10 @@ fn test_install_sh_update_stops_and_restarts_daemon_via_installed_launcher_and_r
         .iter()
         .position(|l| *l == "launcher-v2 start")
         .expect("update must restart daemon via newly installed launcher");
+    assert!(
+        clear_cache_idx < stop_idx,
+        "clean cache must be cleared before daemon stop"
+    );
     assert!(
         stop_idx < start_idx,
         "daemon must be stopped before restart"
@@ -325,6 +333,131 @@ fn test_install_sh_update_stops_and_restarts_daemon_via_installed_launcher_and_r
     assert!(
         daemon_contents.contains("daemon-v2"),
         "updated daemon binary must replace previous version"
+    );
+}
+
+#[test]
+fn test_install_sh_update_clears_stale_mount_thumbnails_and_restarts_systemd_service() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = create_isolated_checkout(temp.path());
+    let bin_dir = create_minimal_bin_dir(temp.path());
+    let prefix = temp.path().join("prefix");
+    let home = temp.path().join("home");
+    let xdg_cache = temp.path().join("xdg-cache");
+    let log_file = temp.path().join("events.log");
+    let mount_path = home.join("NeutronDrive");
+    let proc_mounts = temp.path().join("proc_mounts");
+
+    fs::create_dir_all(xdg_cache.join("neutron-drive/thumbnails")).unwrap();
+    fs::create_dir_all(xdg_cache.join("neutron-drive/blocks")).unwrap();
+    let stale_thumb = xdg_cache.join("neutron-drive/thumbnails/stale.png");
+    let dirty_block = xdg_cache.join("neutron-drive/blocks/dirty.bin");
+    fs::write(&stale_thumb, "stale-thumb").unwrap();
+    fs::write(&dirty_block, "must-preserve-dirty-data").unwrap();
+    fs::write(
+        &proc_mounts,
+        format!("proton-drive {} fuse rw 0 0\n", mount_path.display()),
+    )
+    .unwrap();
+
+    write_executable(
+        &bin_dir.join("cargo"),
+        &format!(
+            "#!/usr/bin/env bash\nprintf '#!/usr/bin/env bash\\necho daemon-v2\\n' > \"{}\"\nchmod 755 \"{}\"\n",
+            checkout
+                .join("crates/proton-drive-daemon/target/release/neutron-drive-daemon")
+                .display(),
+            checkout
+                .join("crates/proton-drive-daemon/target/release/neutron-drive-daemon")
+                .display(),
+        ),
+    );
+    write_executable(
+        &bin_dir.join("cmake"),
+        &format!(
+            "#!/usr/bin/env bash\nprintf '#!/usr/bin/env bash\\necho gui-v2\\n' > \"{}\"\nchmod 755 \"{}\"\n",
+            checkout.join("build/neutron-drive-gui").display(),
+            checkout.join("build/neutron-drive-gui").display(),
+        ),
+    );
+    write_executable(
+        &bin_dir.join("systemctl"),
+        &format!(
+            "#!/usr/bin/env bash\necho \"systemctl $*\" >> \"{}\"\nif [ \"$1\" = \"--user\" ] && [ \"$2\" = \"is-active\" ]; then\n  echo active\nfi\nexit 0\n",
+            log_file.display()
+        ),
+    );
+    write_executable(
+        &bin_dir.join("fusermount3"),
+        &format!(
+            "#!/usr/bin/env bash\necho \"fusermount3 $*\" >> \"{}\"\nexit 0\n",
+            log_file.display()
+        ),
+    );
+    for tool in ["update-desktop-database", "gtk-update-icon-cache"] {
+        write_executable(
+            &bin_dir.join(tool),
+            &format!(
+                "#!/usr/bin/env bash\necho \"{tool} $*\" >> \"{}\"\nexit 0\n",
+                log_file.display()
+            ),
+        );
+    }
+
+    let out = Command::new(checkout.join("install.sh"))
+        .env("PATH", &bin_dir)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", temp.path().join("xdg-config"))
+        .env("XDG_DATA_HOME", temp.path().join("xdg-data"))
+        .env("XDG_CACHE_HOME", &xdg_cache)
+        .env("NEUTRON_DRIVE_PROC_MOUNTS", &proc_mounts)
+        .args(["--update", "--prefix"])
+        .arg(&prefix)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "--update must succeed; stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let log = fs::read_to_string(&log_file).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    let expected_unmount = format!("fusermount3 -uz {}", mount_path.display());
+
+    let stop_idx = lines
+        .iter()
+        .position(|l| *l == "systemctl --user stop neutron-drive.service")
+        .expect("update must stop active systemd service");
+    let unmount_idx = lines
+        .iter()
+        .position(|l| *l == expected_unmount)
+        .expect("update must detach stale FUSE mount");
+    let reload_idx = lines
+        .iter()
+        .position(|l| *l == "systemctl --user daemon-reload")
+        .expect("update must reload systemd user units");
+    let start_idx = lines
+        .iter()
+        .position(|l| *l == "systemctl --user start neutron-drive.service")
+        .expect("update must restart systemd service");
+
+    assert!(stop_idx < unmount_idx, "stop must precede stale unmount");
+    assert!(
+        unmount_idx < reload_idx,
+        "stale unmount must precede daemon-reload"
+    );
+    assert!(
+        reload_idx < start_idx,
+        "daemon-reload must precede service restart"
+    );
+    assert!(
+        !stale_thumb.exists(),
+        "stale thumbnail cache must be cleared"
+    );
+    assert!(
+        dirty_block.exists(),
+        "dirty block cache must never be deleted by --update"
     );
 }
 
