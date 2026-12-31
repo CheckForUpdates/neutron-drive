@@ -2906,6 +2906,7 @@ impl AuthManager {
                 status: status @ (404 | 422),
                 code,
                 message,
+                ..
             }) => {
                 log::debug!(
                     "Browser SSO fork poll pending (HTTP {}, code={:?}): {}",

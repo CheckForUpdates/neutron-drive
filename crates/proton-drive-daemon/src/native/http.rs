@@ -313,6 +313,7 @@ pub enum HttpError {
         status: u16,
         code: Option<i64>,
         message: String,
+        details: Option<serde_json::Value>,
     },
     Network(String),
     Decode(String),
@@ -326,7 +327,18 @@ impl std::fmt::Display for HttpError {
                 status,
                 code,
                 message,
-            } => write!(f, "HTTP {} (API code {:?}): {}", status, code, message),
+                details,
+            } => {
+                if let Some(d) = details.as_ref().filter(|v| !v.is_null()) {
+                    write!(
+                        f,
+                        "HTTP {} (API code {:?}): {} (details: {})",
+                        status, code, message, d
+                    )
+                } else {
+                    write!(f, "HTTP {} (API code {:?}): {}", status, code, message)
+                }
+            }
             HttpError::Network(m) => write!(f, "Network error: {}", m),
             HttpError::Decode(m) => write!(f, "Decode error: {}", m),
             HttpError::Unauthorized(m) => write!(f, "Unauthorized: {}", m),
@@ -342,6 +354,8 @@ struct ApiErrorEnvelope {
     code: Option<i64>,
     #[serde(rename = "Error", alias = "error")]
     error: Option<String>,
+    #[serde(rename = "Details", alias = "details", default)]
+    details: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -806,12 +820,14 @@ impl PdHttpClient {
                 status,
                 code: env.code,
                 message: msg,
+                details: env.details,
             };
         }
         HttpError::Status {
             status,
             code: None,
             message: String::from_utf8_lossy(bytes).to_string(),
+            details: None,
         }
     }
 

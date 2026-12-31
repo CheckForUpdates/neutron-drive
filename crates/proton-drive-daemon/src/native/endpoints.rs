@@ -599,6 +599,16 @@ pub struct NewFileResponse {
     pub file: NewFileInfo,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct CreateRevisionParameters {
+    #[serde(rename = "CurrentRevisionID", skip_serializing_if = "Option::is_none")]
+    pub current_revision_id: Option<String>,
+    #[serde(rename = "ClientUID", skip_serializing_if = "Option::is_none")]
+    pub client_uid: Option<String>,
+    #[serde(rename = "IntendedUploadSize", skip_serializing_if = "Option::is_none")]
+    pub intended_upload_size: Option<i64>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct NewRevisionInfo {
     #[serde(rename = "ID")]
@@ -637,8 +647,8 @@ pub struct NewBlockItem {
 pub struct NewBlocksParameters {
     #[serde(rename = "AddressID")]
     pub address_id: String,
-    #[serde(rename = "ShareID")]
-    pub share_id: String,
+    #[serde(rename = "VolumeID")]
+    pub volume_id: String,
     #[serde(rename = "LinkID")]
     pub link_id: String,
     #[serde(rename = "RevisionID")]
@@ -911,12 +921,15 @@ impl DriveEndpoints {
 
     pub fn create_revision(
         http: &PdHttpClient,
-        share_id: &str,
+        volume_id: &str,
         file_id: &str,
+        params: &CreateRevisionParameters,
     ) -> Result<NewRevisionResponse, HttpError> {
-        let path = format!("/drive/shares/{}/files/{}/revisions", share_id, file_id);
-        let empty = serde_json::json!({});
-        http.post_json(RateLimitFamily::Mutation, &path, &empty, true)
+        let path = format!(
+            "/drive/v2/volumes/{}/files/{}/revisions",
+            volume_id, file_id
+        );
+        http.post_json(RateLimitFamily::Mutation, &path, params, true)
     }
 
     pub fn request_block_upload_links(
@@ -928,27 +941,27 @@ impl DriveEndpoints {
 
     pub fn update_revision(
         http: &PdHttpClient,
-        share_id: &str,
+        volume_id: &str,
         file_id: &str,
         revision_id: &str,
         params: &UpdateRevisionParameters,
     ) -> Result<CodeResponse, HttpError> {
         let path = format!(
-            "/drive/shares/{}/files/{}/revisions/{}",
-            share_id, file_id, revision_id
+            "/drive/v2/volumes/{}/files/{}/revisions/{}",
+            volume_id, file_id, revision_id
         );
         http.put_json(RateLimitFamily::Mutation, &path, params, true)
     }
 
     pub fn delete_revision(
         http: &PdHttpClient,
-        share_id: &str,
+        volume_id: &str,
         file_id: &str,
         revision_id: &str,
     ) -> Result<CodeResponse, HttpError> {
         let path = format!(
-            "/drive/shares/{}/files/{}/revisions/{}",
-            share_id, file_id, revision_id
+            "/drive/v2/volumes/{}/files/{}/revisions/{}",
+            volume_id, file_id, revision_id
         );
         http.delete_json(RateLimitFamily::Mutation, &path, true)
     }
